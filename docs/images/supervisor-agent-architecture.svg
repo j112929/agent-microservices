@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="1098" viewBox="0 0 1536 1098" role="img" aria-labelledby="title description">
+  <title id="title">Supervisor Agent architecture</title>
+  <desc id="description">Supervisor delegates to Search, Analysis and Operation agents. Search uses Search and Index services; Analysis uses Metrics and Log services; Operation uses Job and Storage services. All share state, policy and observability.</desc>
+  <rect width="1536" height="1098" fill="white"/>
+  <rect x="2" y="16" width="1530" height="1080" rx="38" fill="white" stroke="#e7e7e7" stroke-width="2"/>
+  <g fill="none" stroke-width="4">
+    <path d="M780 234V315M287 389V315H1275V389M780 315V389" stroke="#0b988e"/>
+    <path d="M287 545V639M780 545V639M1275 545V639" stroke="#808080"/>
+  </g>
+  <g stroke="#0b988e" stroke-width="4">
+    <rect x="418" y="82" width="726" height="152" rx="25" fill="#e5f2f1"/>
+    <rect x="54" y="389" width="466" height="156" rx="24" fill="#edf6f5"/>
+    <rect x="548" y="389" width="466" height="156" rx="24" fill="#edf6f5"/>
+    <rect x="1042" y="389" width="466" height="156" rx="24" fill="#edf6f5"/>
+  </g>
+  <g fill="#f4f5f7" stroke="#64748b" stroke-width="4">
+    <rect x="54" y="639" width="466" height="312" rx="24"/>
+    <rect x="548" y="639" width="466" height="312" rx="24"/>
+    <rect x="1042" y="639" width="466" height="312" rx="24"/>
+  </g>
+  <g fill="#e2e5e9">
+    <rect x="80" y="673" width="414" height="102" rx="16"/>
+    <rect x="80" y="795" width="414" height="102" rx="16"/>
+    <rect x="574" y="673" width="414" height="102" rx="16"/>
+    <rect x="574" y="795" width="414" height="102" rx="16"/>
+    <rect x="1068" y="673" width="414" height="102" rx="16"/>
+    <rect x="1068" y="795" width="414" height="102" rx="16"/>
+  </g>
+  <g fill="#1d2325" font-family="Arial, Helvetica, sans-serif" text-anchor="middle" dominant-baseline="middle">
+    <text x="781" y="160" font-size="56" font-weight="700">Supervisor Agent</text>
+    <g font-size="46">
+      <text x="287" y="468">Search Agent</text>
+      <text x="781" y="468">Analysis Agent</text>
+      <text x="1275" y="468">Operation Agent</text>
+    </g>
+    <g font-size="42">
+      <text x="287" y="725">Search Service</text>
+      <text x="287" y="847">Index Service</text>
+      <text x="781" y="725">Metrics Service</text>
+      <text x="781" y="847">Log Service</text>
+      <text x="1275" y="725">Job Service</text>
+      <text x="1275" y="847">Storage Service</text>
+    </g>
+    <text x="768" y="1026" font-size="44">Shared State · Policy · Observability</text>
+  </g>
+</svg>

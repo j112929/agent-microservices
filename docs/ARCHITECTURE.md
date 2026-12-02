@@ -1,5 +1,10 @@
 # Architecture
 
+![Supervisor Agent architecture: Search, Analysis and Operation agents with their services and shared state, policy and observability](images/supervisor-agent-architecture.svg)
+
+The overview below follows this logical structure. Specialists currently execute
+sequentially in a shared runtime; business services use mock implementations.
+
 ```mermaid
 flowchart TD
   C[Client] --> G[FastAPI gateway: authentication and rate limit]
