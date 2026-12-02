@@ -1,26 +1,29 @@
 # Agent-Oriented Microservices
 
-Runnable Python 3.12 implementation of a probabilistic control plane over a deterministic
-HTTP data plane. Includes independent mock services, a restricted tool gateway, an
-optional OpenAI-compatible planner, offline deterministic planner, durable execution
-checkpoints, evidence validation, and static / agent / hybrid execution.
+Python 3.12 framework with a probabilistic control plane and deterministic HTTP
+services. Supports bounded single-agent execution, durable asynchronous workflows,
+and Supervisor → Search / Analysis / Operation specialist delegation. Evidence,
+policy, permissions and budgets remain under deterministic control.
 
-## Run with Docker Compose
+Business services and the default planner use mock fixtures. A real OpenAI-compatible
+planner and optional model judge are implemented; configure a provider to enable
+external inference. See [validation](docs/VALIDATION.md) and [progress](PLAN.md).
+
+## Start
 
 ```bash
 cp .env.example .env
-# Replace the local demo token before exposing the API outside local development.
 docker compose up --build -d
 curl http://localhost:3000/health
 ```
 
-Interactive API documentation: `http://localhost:3000/docs`.
-Prometheus: `http://localhost:9090`; traces: `http://localhost:16686`.
-PostgreSQL has a named volume. Internal business services and databases have no
-published host ports. The gateway is on port 3000. Demo credentials and fixture
-data are for local development. `docker compose down` preserves execution state.
+Gateway and OpenAPI docs: `http://localhost:3000/docs`. Jaeger: `http://localhost:16686`.
+Prometheus: `http://localhost:9090`. A bootstrap service prepares database tables
+before gateway, worker and mutation services start. PostgreSQL and job/artifact
+records persist in the `state` volume. Internal services have no published ports.
+Change demo credentials before exposing the stack.
 
-To run without Docker:
+Native processes avoid Docker VFS disk amplification:
 
 ```bash
 python3.12 -m venv .venv
@@ -29,11 +32,10 @@ python3.12 -m venv .venv
 .venv/bin/python infrastructure/local.py
 ```
 
-The launcher starts eight independent service processes on ports 8111–8118 and the
-gateway on 3000, using SQLite in this directory. Ctrl-C stops its child processes.
-
-For the low-disk Cloud environment used during validation, run PostgreSQL and
-Jaeger in Docker while keeping the eight service processes independent:
+The launcher prepares tables, starts eleven independent services on ports 8111–8121,
+an independent queue worker, and the gateway on 3000. It inherits environment
+variables; it does not automatically load `.env`. Ctrl-C stops its child processes.
+For actual PostgreSQL and tracing with native application processes:
 
 ```bash
 docker compose -f docker-compose.yml -f infrastructure/native-backends.yml up -d postgres jaeger
@@ -42,95 +44,146 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 \
 .venv/bin/python infrastructure/local.py
 ```
 
-Do not run both application launchers on port 3000 at the same time. Full-stack
-container startup still needs validation on a Docker host with enough disk.
-See [the validation record](docs/VALIDATION.md) for measured results and limits.
+Do not start both application launchers on port 3000. Full all-container startup
+remains unverified on this environment's 8GB/VFS disk.
 
-## Examples
+## Single agent, queue and Supervisor
 
 ```bash
 export API_TOKEN=local-development-token
-curl -s http://localhost:3000/tools -H "Authorization: Bearer $API_TOKEN"
-
 curl -s http://localhost:3000/execute \
   -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: product-example-1' \
-  -d '{"intent":"Find a laptop under 1500 matching my preferences and available now","max_price":1500,"mode":"AGENT"}'
+  -d '{"intent":"find laptop","max_price":1500,"mode":"AGENT"}'
 
-curl -s http://localhost:3000/execute \
+# Returns 202 immediately; the separate worker claims the durable task.
+curl -s http://localhost:3000/executions \
   -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"intent":"Why did simulation metrics regress by 10%?","mode":"AGENT"}'
-
-curl -s http://localhost:3000/execute \
-  -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"intent":"find laptop","mode":"HYBRID"}'
-
-curl -s http://localhost:3000/tools/search/invoke \
-  -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"parameters":{"query":"laptop","max_price":1500}}'
+  -H 'Idempotency-Key: supervisor-example-1' \
+  -d '{"intent":"find laptop and investigate simulation regression","mode":"SUPERVISOR","limits":{"max_steps":30,"deadline_seconds":120}}'
 ```
 
-The mock planner routes by supported intent keywords; it does not parse arbitrary
-natural language constraints. Use structured `max_price` for an authoritative price
-cap. All services return synthetic fixture data, not live inventory or simulations.
+`STATIC` performs the predefined read-only product workflow. `HYBRID` uses its
+product fast path and falls back to the agent after an incomplete result. `AGENT`
+runs one planner. `SUPERVISOR` delegates to specialists and aggregates their evidence.
+Specialists have separate tool allowlists; the Supervisor has no business tools.
+Delegation is sequential, with parallel independent tools within a specialist.
+All planner turns and specialists share one durable execution budget and deadline.
 
-`AGENT` responses include `execution_id`, evidence, step history, usage, remaining
-budget and state version. `GET /executions/{id}` reads owned state;
-`POST /executions/{id}/resume` recovers nonterminal state after the lease expires;
-`POST /executions/{id}/cancel` requests cancellation. Already-started remote calls
-may finish; cancellation prevents subsequent checkpoints and scheduling.
-`POST /executions/{id}/input` with `{"intent":"profile"}` continues a clarification
-within its original deadline and budget. Start a new execution if it has expired.
-Requests currently await completion; there is no background job queue or streaming.
+The offline planner recognizes supported intent keywords; structured `max_price`
+is authoritative. Search can fall back to the independent Index service. Incomplete
+results and malformed model replies feed bounded replanning. Missing evidence is
+never promoted to a verified answer. Simulation explanations distinguish observed
+regression/configuration changes from unconfirmed causal hypotheses.
 
-`STATIC` supports the predefined product workflow. `HYBRID` selects it for product
-intents and falls back to the agent on an incomplete static result. Other intents
-use the agent. Static responses do not use the durable agent state/idempotency
-contract; the static workflow performs reads only.
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /tools` | Discover only permitted tool schemas |
+| `POST /tools/{name}/invoke` | Validate and invoke a tool; cannot bypass mutation approval |
+| `POST /execute` | Await execution or return an approval/clarification pause |
+| `POST /executions` | Submit durable AGENT or SUPERVISOR work; returns 202 |
+| `GET /executions/{id}` | Read own execution and evidence |
+| `POST /executions/{id}/cancel` | Fence subsequent checkpoints; in-flight remote effects may finish |
+| `POST /executions/{id}/resume` | Explicit recovery; background work is requeued |
+| `POST /executions/{id}/input` | Continue clarification with `{"intent":"..."}` |
+| `GET /approvals/{id}` | Requester or authorized reviewer inspects the exact action |
+| `POST /approvals/{id}/decision` | Independent reviewer approves/rejects with `{"approve":true}` |
 
-## Tests and benchmarks
+Execution creation and initial queue insertion are atomic. Worker and execution
+leases renew every third of their 15-second TTL. A crashed worker is reclaimed
+after expiry; stale workers cannot overwrite state or acknowledge another worker's
+job. Planned actions and logical tool budgets are checkpointed before dispatch,
+and successful results are saved individually. Inference budgets are reserved
+before requests; uncertain usage after a crash remains conservatively charged.
+
+Delivery is at least once. A crash after a remote commit can replay a tool call.
+Job/Storage services deduplicate by principal, service and stable operation key,
+and reject key reuse with different arguments. Their mock effects are durable job
+submission descriptors and stored task records, not a real compute scheduler or
+object store. SQLite is convenient locally; PostgreSQL is the deployment backend.
+
+## Real model and identity
+
+Set `LLM_PROVIDER=openai`, `LLM_BASE_URL` (including `/v1`), `LLM_MODEL` and
+`LLM_API_KEY`. Set `LLM_JUDGE=true` for model evidence assessment. The provider must
+support JSON Schema response format and token usage reporting. The judge can
+reject deterministic successes but cannot override missing/invalid evidence.
+No model can expand permissions, register endpoints, reset budgets or approve writes.
+Planner output schemas depend on role and unfinished evidence requirements, so a
+completed specialist is not repeatedly delegated. The wire protocol uses
+CALL_TOOLS_PARALLEL for one or more tool calls, while legacy CALL_TOOL remains
+supported internally. Server-returned JSON is validated again locally. Rate-limit
+responses have bounded Retry-After backoff inside the original execution deadline.
+`LLM_MAX_COMPLETION_TOKENS` defaults to 2000; optional `LLM_REASONING_EFFORT=low`
+can reduce reasoning overhead on compatible models.
+
+Groq configuration used for live testing (key supplied separately through environment):
+
+```bash
+export LLM_PROVIDER=openai
+export LLM_BASE_URL=https://api.groq.com/openai/v1
+export LLM_MODEL=openai/gpt-oss-20b
+export LLM_REASONING_EFFORT=low
+export LLM_JUDGE=true
+```
+
+For production identity, configure `AUTH_MODE=jwt`, `JWT_PUBLIC_KEY`, `JWT_ISSUER`,
+`JWT_AUDIENCE` and `SERVICE_TOKEN`. RS256 is the default; ES256 is also supported.
+Signature, algorithm, expiry, issued-at, issuer, audience and subject are checked.
+Token `scope` is intersected with server `API_PERMISSIONS`; client headers cannot
+select identities or add permissions. The same internal service token must be set
+on every service, gateway and worker. Use private networking and TLS in deployment.
+Static public-key configuration requires operator-managed key rotation.
+
+Write requests use `mode: SUPERVISOR` and an operation intent such as `submit job`
+or `store artifact`. The Operation Agent proposes the exact action, pauses at
+`WAITING_FOR_APPROVAL`, and exposes its approval ID. The reviewer needs
+`operations:approve` in both the signed token's scope and server permission cap.
+The requester cannot approve their own action, even if they have this scope.
+Approval cannot authorize changed arguments or another execution. Approval,
+state continuation and queue reactivation commit atomically. The worker resumes
+with the requester's original permission snapshot intersected with current server
+policy, never the reviewer's privileges. Human wait time counts against the
+original deadline (maximum 120 seconds); expired requests need a new execution.
+Demo-token mode deliberately has no independent reviewer identity.
+
+## Verification
 
 ```bash
 .venv/bin/pytest -q
-# First start Compose or the local launcher:
-.venv/bin/python tests/load/benchmark.py --requests 20 --concurrency 4
-# Optional repeatable HTTP checks against a real PostgreSQL-backed stack:
+# Opt-in real PostgreSQL recovery test:
+TEST_DATABASE_URL=postgresql+psycopg://agent:local-development@localhost:5432/agent \
+  .venv/bin/pytest tests/integration/test_postgres_recovery.py -q
+# Start only the PostgreSQL/Jaeger backends, stop any app already on port 3000:
+.venv/bin/python infrastructure/acceptance.py
+# Start the demo app before running the original smoke/benchmark scripts:
 .venv/bin/python infrastructure/smoke.py
+.venv/bin/python tests/load/benchmark.py --requests 20 --concurrency 4
+# After configuring real provider environment variables:
+RUN_LIVE_LLM=1 .venv/bin/pytest tests/evaluation/test_live_llm.py -q
 ```
 
-The benchmark records QPS, P50/P95/P99, errors, tool calls and tokens by mode in
-`benchmark-results.json`. It uses mock LLM decisions; its timings do not represent
-real LLM performance. The demo rate limit is 120 requests/minute per process; keep
-three-mode runs below that or deliberately measure throttling. Excludes container
-startup and image builds. Latency and error experiments can set
-`SIMULATED_LATENCY_MS` and `FAILURE_RATE` per service in Compose. Tool retries are
-bounded and only repeat read operations or declared idempotent operations.
+The acceptance launcher creates ephemeral RSA identities in memory, starts the
+actual HTTP services and independent worker, verifies cross-domain delegation,
+two reviewed writes, tenant isolation and idempotency against PostgreSQL, then
+stops its children. It does not contact a paid model unless configured to do so.
+Tests include actual SIGKILL recovery and replay after a remote write commit.
 
-HTTP request ID and W3C trace context propagate through gateway and service calls.
-`/metrics` exposes request counters, latency histograms, tool outcome counters,
-planning steps, tokens and execution outcomes. Jaeger receives OTLP over HTTP.
+## Architecture and limits
 
-## Optional real model
+See [architecture](docs/ARCHITECTURE.md), [ADRs](docs/adr/) and the
+[original specification](docs/SPECIFICATION.md). OpenTelemetry spans include planner
+role, tool calls and evaluation. Prometheus covers HTTP latency, tools, steps,
+tokens and execution outcomes. Recorded benchmarks use a mock planner and do not
+represent real inference latency or costs.
 
-Configure server-side `LLM_BASE_URL` (including `/v1`), `LLM_API_KEY`, and `LLM_MODEL`.
-The gateway defaults to the offline mock when `LLM_BASE_URL` is absent. Pass these
-variables into the gateway container explicitly if using Compose. A provider must
-support JSON Schema response format and report token usage. Provider calls receive
-only discoverable tools and bounded state; deterministic policy remains authoritative.
-Actual external-provider calls have not been tested without credentials.
+Groq live planner/Judge and supervised workflow acceptance are recorded in
+[acceptance-groq.json](docs/acceptance-groq.json). Other providers need separate acceptance.
 
-## Architecture and remaining work
-
-See [PLAN.md](PLAN.md), the [original specification](docs/SPECIFICATION.md), and
-[architecture decisions](docs/adr/). PostgreSQL stores CAS-protected state. SQLite is
-the local fallback. Redis is provisioned, but shared caching and coordination are
-not integrated yet. HTTP is implemented; gRPC is an adapter contract only.
-
-This is an executable vertical slice, not production certification. Remaining work
-includes an automatic recovery worker, migrations, distributed rate limiting,
-internal service authentication, robust tenant identity, an actual LLM judge,
-semantically equivalent tool fallback selection, generalized intent routing,
-monetary cost accounting, infrastructure resource dashboards, chaos/load endurance
-tests, a human approval UI, free-text sensitive-data filtering and external network
-policies. High impact operations fail closed. Do not expose the mock services as
-trusted production services.
+Remaining deployment work includes full Compose acceptance on an adequate host,
+shared rate limiting, automatic signing-key rotation,
+immutable audit retention, arbitrary-domain evaluators, free-text PII filtering,
+network-level egress enforcement, monetary budgets and endurance testing. Redis
+is provisioned but currently unused. Schema bootstrap is additive; destructive
+schema changes need versioned migrations. Shared state assumes trusted workers
+and synchronized clocks. The system is an executable implementation, not production
+certification.

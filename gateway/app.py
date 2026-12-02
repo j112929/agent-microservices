@@ -1,5 +1,6 @@
 import asyncio
-import hmac
+import json
+import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -8,18 +9,19 @@ from collections import defaultdict, deque
 from pydantic import Field
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.responses import Response
 
 from agent.memory.store import Conflict, StateStore
-from agent.planner.providers import MockProvider, OpenAIProvider
+from agent.planner.config import build_provider
+from gateway.auth import Authentication
 from agent.router.intent import route
 from agent.runtime.engine import Runtime
 from agent.runtime.models import ExecutionRequest, State
 from gateway.catalog import build_registry
 from gateway.workflow import product_workflow
-from observability.instrumentation import configure_tracing, instrument
+from observability.instrumentation import configure_tracing, instrument, headers as trace_headers
 from services.models import Schema
 from tools.adapters.http import HTTPAdapter
 from tools.gateway import ToolGateway
@@ -28,6 +30,10 @@ from tools.registry.core import Principal
 
 class Invocation(Schema):
     parameters: dict
+
+
+class ApprovalDecision(Schema):
+    approve: bool
 
 
 class Clarification(Schema):
@@ -40,31 +46,29 @@ def create_app(tool_gateway=None, store=None, provider=None):
         async with httpx.AsyncClient(limits=httpx.Limits(max_connections=64)) as client:
             app.state.tools = tool_gateway or ToolGateway(build_registry(), HTTPAdapter(client))
             app.state.store = store or StateStore(os.getenv("DATABASE_URL", "sqlite:///executions.db"))
-            configured_provider = provider or MockProvider()
-            if provider is None and os.getenv("LLM_BASE_URL"):
-                configured_provider = OpenAIProvider(client, os.environ["LLM_BASE_URL"], os.getenv("LLM_API_KEY", ""), os.environ["LLM_MODEL"])
+            configured_provider = provider or build_provider(client)
             app.state.runtime = Runtime(app.state.tools, configured_provider, app.state.store)
+            if os.getenv('LLM_JUDGE', '').lower() == 'true':
+                from agent.evaluator.judge import OpenAIJudge
+                app.state.runtime.judge = OpenAIJudge(configured_provider)
             yield
 
     app = FastAPI(title="Agent Microservices", lifespan=lifespan)
     configure_tracing()
     instrument(app, "gateway")
     buckets = defaultdict(deque)
-    token = os.getenv("API_TOKEN", "local-development-token")
-    # Local demo identity. Production identity mapping belongs to the auth backend.
-    permissions = frozenset(os.getenv("API_PERMISSIONS", "search:read profile:read inventory:read pricing:read metrics:read config:read logs:read quality:read").split())
+    auth = Authentication()
 
     async def authenticate(authorization: str = Header(default="")):
-        if not hmac.compare_digest(authorization, "Bearer " + token):
-            raise HTTPException(401, "invalid credentials")
+        principal = auth.authenticate(authorization)
         now = time.monotonic()
-        queue = buckets["demo"]
+        queue = buckets[principal.user_id]
         while queue and queue[0] < now - 60:
             queue.popleft()
         if len(queue) >= 120:
             raise HTTPException(429, "rate limit exceeded")
         queue.append(now)
-        return Principal("demo", permissions)
+        return principal
 
     @app.exception_handler(Conflict)
     async def conflict_handler(request, exc):
@@ -93,6 +97,8 @@ def create_app(tool_gateway=None, store=None, provider=None):
     async def execute(body: ExecutionRequest, principal=Depends(authenticate), idempotency_key: str = Header(default="", max_length=200)):
         request_started = datetime.now(timezone.utc)
         selected = route(body.intent, body.mode)
+        if body.background and selected == "STATIC":
+            raise HTTPException(422, "background tasks require AGENT or SUPERVISOR mode")
         if selected == "STATIC":
             if not any(t in body.intent.lower() for t in ("laptop", "product", "笔记本", "商品")):
                 raise HTTPException(422, "STATIC supports product discovery only")
@@ -105,10 +111,17 @@ def create_app(tool_gateway=None, store=None, provider=None):
             except TimeoutError:
                 raise HTTPException(504, "workflow deadline exceeded") from None
         initial = State.new(body, principal.user_id)
+        initial.trace_headers = trace_headers()
+        initial.execution_permissions = sorted(principal.permissions)
         initial.deadline = request_started + timedelta(seconds=body.limits.deadline_seconds)
         state = app.state.store.create(initial, idempotency_key, body.model_dump())
-        state = await app.state.runtime.run(state, principal)
+        if not body.background:
+            state = await app.state.runtime.run(state, principal)
         return {"mode": selected, **state.model_dump(), "remaining_budget": state.remaining_budget}
+
+    @app.post("/executions", status_code=202)
+    async def submit(body: ExecutionRequest, principal=Depends(authenticate), idempotency_key: str = Header(default="", max_length=200)):
+        return await execute(body.model_copy(update={"background": True}), principal, idempotency_key)
 
     def owned(execution_id, principal):
         try:
@@ -122,7 +135,16 @@ def create_app(tool_gateway=None, store=None, provider=None):
 
     @app.post("/executions/{execution_id}/resume")
     async def resume(execution_id: str, principal=Depends(authenticate)):
-        return await app.state.runtime.run(owned(execution_id, principal), principal)
+        from agent.runtime.engine import TERMINAL
+        state = owned(execution_id, principal)
+        if state.background and state.status not in TERMINAL:
+            lease = app.state.store.acquire(state)
+            try:
+                app.state.store.queue.requeue(state)
+            finally:
+                app.state.store.release(state, lease)
+            return state
+        return await app.state.runtime.run(state, principal)
 
     @app.post("/executions/{execution_id}/input")
     async def provide_input(execution_id: str, body: Clarification, principal=Depends(authenticate)):
@@ -137,10 +159,61 @@ def create_app(tool_gateway=None, store=None, provider=None):
             state.user_intent = body.intent
             state.status = "PENDING"
             state.final_response = None
-            app.state.store.save(state, lease)
+            with app.state.store.engine.begin() as connection:
+                app.state.store.save(state, lease, connection)
+                if state.background:
+                    app.state.store.queue.requeue(state, connection)
         finally:
             app.state.store.release(state, lease)
+        if state.background:
+            return state
         return await app.state.runtime.run(state, principal)
+
+    @app.get("/approvals/{approval_id}")
+    async def get_approval(approval_id: str, principal=Depends(authenticate)):
+        try:
+            approval = app.state.runtime.approvals.get(approval_id)
+        except KeyError:
+            raise HTTPException(404, "approval not found") from None
+        if approval['owner'] != principal.user_id and 'operations:approve' not in principal.permissions:
+            raise HTTPException(404, "approval not found")
+        return approval
+
+    @app.post("/approvals/{approval_id}/decision")
+    async def decide_approval(approval_id: str, body: ApprovalDecision, principal=Depends(authenticate)):
+        if 'operations:approve' not in principal.permissions:
+            raise HTTPException(403, "approval permission required")
+        try:
+            approval = app.state.runtime.approvals.get(approval_id)
+            state = app.state.store.get(approval['execution_id'], approval['owner'])
+        except KeyError:
+            raise HTTPException(404, "approval not found") from None
+        if state.status != 'WAITING_FOR_APPROVAL' or state.approval_id != approval_id:
+            raise HTTPException(409, "execution is not awaiting this approval")
+        # Fence a worker before deciding; cancellation or a stale reviewer cannot revive execution.
+        lease = app.state.store.acquire(state)
+        try:
+            with app.state.store.engine.begin() as connection:
+                try:
+                    app.state.runtime.approvals.decide(approval_id, principal.user_id, body.approve, connection)
+                except PermissionError as exc:
+                    raise HTTPException(403, str(exc)) from None
+                state.status = 'PENDING' if body.approve else 'FAILED'
+                state.final_response = None if body.approve else {'reason': 'APPROVAL_REJECTED'}
+                app.state.store.save(state, lease, connection)
+                if body.approve and state.background:
+                    app.state.store.queue.requeue(state, connection)
+        finally:
+            app.state.store.release(state, lease)
+        logging.getLogger('framework.audit').info(json.dumps({'event': 'approval_decision',
+            'approval_id': approval_id, 'execution_id': state.execution_id, 'requester': state.user_id,
+            'reviewer': principal.user_id, 'approved': body.approve}))
+        if body.approve:
+            if not state.background:
+                # The execution always runs as its requester, never with approver privileges.
+                requester = Principal(state.user_id, frozenset(state.execution_permissions or []) & auth.permissions)
+                state = await app.state.runtime.run(state, requester)
+        return state
 
     @app.post("/executions/{execution_id}/cancel")
     async def cancel(execution_id: str, principal=Depends(authenticate)):

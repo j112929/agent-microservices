@@ -10,5 +10,8 @@
 !services/**
 !observability/
 !observability/**
+!infrastructure/
+!infrastructure/__init__.py
+!infrastructure/migrate.py
 **/__pycache__/
 **/*.pyc

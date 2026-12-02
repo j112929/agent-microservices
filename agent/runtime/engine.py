@@ -1,25 +1,55 @@
 import asyncio
 import hashlib
 import json
+from contextlib import suppress
 from datetime import datetime, timezone
+import httpx
+from tools.registry.core import Principal
 
+from agent.coordination.roles import SupervisorMock, scoped_principal
 from agent.evaluator.core import Outcome, evaluate
+from agent.memory.approvals import Approvals
 from agent.memory.store import Conflict
 from agent.runtime.models import BudgetExceeded
 from agent.policy.engine import PolicyViolation, validate_action
 from observability.instrumentation import OUTCOMES, STEPS, TOKENS, tracer
 
-TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "WAITING_FOR_INPUT"}
+TERMINAL = {'COMPLETED', 'FAILED', 'CANCELLED', 'WAITING_FOR_INPUT', 'WAITING_FOR_APPROVAL'}
 
 
 class Runtime:
-    def __init__(self, gateway, provider, store):
-        self.gateway, self.provider, self.store = gateway, provider, store
+    def __init__(self, gateway, provider, store, judge=None):
+        self.gateway, self.provider, self.store, self.judge = gateway, provider, store, judge
+        self.approvals = Approvals(store.engine)
+
+    async def assess(self, state, lease):
+        if self.judge:
+            return await self.judge.evaluate(state, checkpoint=lambda: self.store.save(state, lease))
+        return evaluate(state)
 
     async def run(self, state, principal):
+        if state.user_id != principal.user_id:
+            raise PermissionError("execution ownership mismatch")
+        if state.execution_permissions is not None:
+            principal = Principal(principal.user_id, principal.permissions & frozenset(state.execution_permissions))
         if state.status in TERMINAL:
             return state
         lease = self.store.acquire(state)
+        task = asyncio.current_task()
+        lease_lost = False
+
+        async def heartbeat():
+            nonlocal lease_lost
+            while True:
+                await asyncio.sleep(self.store.lease_seconds / 3)
+                try:
+                    self.store.renew(state, lease)
+                except Conflict:
+                    lease_lost = True
+                    task.cancel()
+                    return
+
+        renewer = asyncio.create_task(heartbeat())
         try:
             remaining = (state.deadline - datetime.now(timezone.utc)).total_seconds()
             if remaining <= 0:
@@ -27,73 +57,154 @@ class Runtime:
             async with asyncio.timeout(remaining):
                 while state.status not in TERMINAL:
                     latest = self.store.get(state.execution_id, principal.user_id)
-                    if latest.status == "CANCELLED":
+                    if latest.status == 'CANCELLED':
                         return latest
-                    if state.current_step >= state.limits.max_steps or state.token_usage >= state.limits.max_tokens:
-                        self.finish_partial(state, "BUDGET_EXHAUSTED")
+                    scoped = scoped_principal(state, principal, self.gateway.registry)
+                    if state.pending_action is not None:
+                        action = state.pending_action
+                    else:
+                        if state.current_step >= state.limits.max_steps or state.token_usage >= state.limits.max_tokens:
+                            self.finish_partial(state, 'BUDGET_EXHAUSTED')
+                            break
+                        state.status = 'PLANNING'
+                        self.store.save(state, lease)
+                        provider = self.provider
+                        from agent.planner.providers import MockProvider
+                        if state.active_agent == 'supervisor' and isinstance(provider, MockProvider):
+                            provider = SupervisorMock()
+                        snapshot = state.model_copy(deep=True)
+                        schemas = [t.llm_schema() for t in self.gateway.registry.discover(scoped)]
+                        reservation = provider.reserve_tokens(snapshot, schemas) if hasattr(provider, 'reserve_tokens') else 0
+                        if reservation > state.remaining_budget['tokens']:
+                            raise BudgetExceeded('planner reservation exceeds budget')
+                        # Durable precharge bounds unreported inference usage if a process dies mid-request.
+                        state.token_usage += reservation
+                        state.current_step += 1
+                        STEPS.inc()
+                        self.store.save(state, lease)
+                        try:
+                            with tracer.start_as_current_span('planning.' + state.active_agent):
+                                action, tokens = await provider.decide(snapshot, schemas)
+                        except (httpx.HTTPError, ValueError) as error:
+                            state.replans += 1
+                            state.planner_failures += 1
+                            state.evaluation_feedback = {'outcome': 'INVALID_RESULT', 'reason': 'PLANNER_RESPONSE_INVALID_OR_UNAVAILABLE',
+                                'required_rules': ['DELEGATE requires agent_role search, analysis or operation',
+                                                   'Other actions use agent_role null', 'Use only registered tools in current scope']}
+                            if isinstance(error, httpx.HTTPStatusError):
+                                state.evaluation_feedback['provider_http_status'] = error.response.status_code
+                            state.execution_history.append({'planner_error': 'INVALID_OR_UNAVAILABLE', 'step': state.current_step})
+                            if state.planner_failures > 3:
+                                raise
+                            self.store.save(state, lease)
+                            continue
+                        state.planner_failures = 0
+                        if not isinstance(tokens, int) or tokens < 0:
+                            raise ValueError('invalid token accounting')
+                        state.token_usage += tokens - reservation
+                        TOKENS.inc(tokens)
+                        state.execution_history.append({'step': state.current_step, 'agent': state.active_agent, 'action': action.model_dump()})
+                        if state.token_usage > state.limits.max_tokens:
+                            self.finish_partial(state, 'TOKEN_BUDGET_EXHAUSTED')
+                            break
+                        validate_action(action, state, self.gateway.registry, scoped)
+                        state.pending_action = action
+                        # Reserve logical invocations before dispatch. Retries are separately bounded.
+                        state.tool_calls += len(action.calls)
+                        self.store.save(state, lease)
+                    # On recovery recheck permissions, without charging logical calls twice.
+                    check = state.model_copy(update={'tool_calls': state.tool_calls - len(action.calls)})
+                    validate_action(action, check, self.gateway.registry, scoped)
+                    writes = any(self.gateway.registry.get(c.name).side_effect_level != 'read' for c in action.calls)
+                    if writes and not self.approvals.valid(state.approval_id, state, action):
+                        if not state.approval_id:
+                            state.approval_id = self.approvals.request(state, action)
+                        state.status = 'WAITING_FOR_APPROVAL'
+                        state.final_response = {'approval_id': state.approval_id, 'action': action.model_dump()}
+                        self.store.save(state, lease)
                         break
-                    state.status = "PLANNING"
-                    self.store.save(state, lease)
-                    with tracer.start_as_current_span("planning"):
-                        action, tokens = await self.provider.decide(state.model_copy(deep=True), [t.llm_schema() for t in self.gateway.registry.discover(principal)])
-                    if not isinstance(tokens, int) or tokens < 0:
-                        raise ValueError("invalid token accounting")
-                    state.token_usage += tokens
-                    TOKENS.inc(tokens)
-                    state.current_step += 1
-                    STEPS.inc()
-                    state.execution_history.append({"step": state.current_step, "action": action.model_dump()})
-                    if state.token_usage > state.limits.max_tokens:
-                        self.finish_partial(state, "TOKEN_BUDGET_EXHAUSTED")
-                        break
-                    validate_action(action, state, self.gateway.registry, principal)
-                    state.status = "EXECUTING"
+                    state.status = 'EXECUTING'
                     self.store.save(state, lease)
                     if action.calls:
                         async def invoke(call):
                             fingerprint = hashlib.sha256(json.dumps(call.model_dump(), sort_keys=True).encode()).hexdigest()
-                            if fingerprint in state.operations and state.operations[fingerprint]["ok"]:
+                            if fingerprint in state.operations and state.operations[fingerprint]['ok']:
                                 return call.name, fingerprint, state.operations[fingerprint]
-                            state.tool_calls += 1
-                            result = await self.gateway.invoke(call.name, call.parameters, principal, f"{state.execution_id}:{fingerprint}")
+                            result = await self.gateway.invoke(call.name, call.parameters, scoped,
+                                f'{state.execution_id}:{fingerprint}',
+                                approval_check=lambda: self.approvals.valid(state.approval_id, state, action))
                             return call.name, fingerprint, result.model_dump()
-                        # Each successful result is checkpointed before the next planner step.
-                        results = await asyncio.gather(*(invoke(call) for call in action.calls))
-                        for name, fingerprint, result in results:
-                            state.operations[fingerprint] = result
-                            state.tool_results[name] = result
-                            self.store.save(state, lease)
-                        state.status = "EVALUATING"
-                        with tracer.start_as_current_span("evaluation"):
-                            outcome, _ = evaluate(state)
-                        state.execution_history.append({"evaluation": outcome.value})
-                    elif action.type == "ASK_CLARIFICATION":
-                        state.status = "WAITING_FOR_INPUT"
-                        state.final_response = {"question": action.message}
-                    elif action.type == "RESPOND":
-                        with tracer.start_as_current_span("evaluation"):
+                        tasks = [asyncio.create_task(invoke(call)) for call in action.calls]
+                        try:
+                            for done in asyncio.as_completed(tasks):
+                                name, fingerprint, result = await done
+                                state.operations[fingerprint] = result
+                                state.tool_results[name] = result
+                                self.store.save(state, lease)
+                        finally:
+                            for pending in tasks:
+                                pending.cancel()
+                            await asyncio.gather(*tasks, return_exceptions=True)
+                        state.status = 'EVALUATING'
+                        with tracer.start_as_current_span('evaluation'):
                             outcome, response = evaluate(state)
-                        state.final_response = {"evaluation": outcome.value, **response}
-                        state.status = "COMPLETED" if outcome == Outcome.SATISFIED else "FAILED"
-                    elif action.type == "ABORT":
-                        self.finish_partial(state, "PLANNER_ABORTED")
-                    # REPLAN consumes a step; it cannot reset the limits.
+                        state.evaluation_feedback = {'outcome': outcome.value, 'uncertainties': response.get('uncertainties', [])}
+                        state.execution_history.append({'evaluation': outcome.value})
+                        state.approval_id = None
+                    elif action.type == 'DELEGATE':
+                        state.active_agent = action.agent_role
+                        state.execution_history.append({'delegated_to': action.agent_role})
+                    elif action.type == 'RETURN' or (action.type == 'RESPOND' and state.active_agent not in {'single', 'supervisor'}):
+                        state.execution_history.append({'agent_return': state.active_agent, 'tools': list(state.tool_results)})
+                        state.active_agent = 'supervisor'
+                    elif action.type == 'ASK_CLARIFICATION':
+                        state.status = 'WAITING_FOR_INPUT'
+                        state.final_response = {'question': action.message}
+                    elif action.type == 'RESPOND':
+                        outcome, response = await self.assess(state, lease)
+                        state.evaluation_feedback = {'outcome': outcome.value, 'uncertainties': response.get('uncertainties', [])}
+                        if outcome == Outcome.SATISFIED:
+                            state.final_response = {'evaluation': outcome.value, **response}
+                            state.status = 'COMPLETED'
+                        elif state.evaluation_replans < 3:
+                            state.replans += 1
+                            state.evaluation_replans += 1
+                            state.execution_history.append({'replan': state.replans, 'reason': outcome.value})
+                        else:
+                            self.finish_partial(state, 'EVIDENCE_UNSATISFIED')
+                    elif action.type == 'ABORT':
+                        self.finish_partial(state, 'PLANNER_ABORTED')
+                    elif action.type == 'REPLAN':
+                        state.replans += 1
+                    state.pending_action = None
                     self.store.save(state, lease)
         except BudgetExceeded:
-            self.finish_partial(state, "TOKEN_BUDGET_EXHAUSTED")
+            self.finish_partial(state, 'TOKEN_BUDGET_EXHAUSTED')
         except TimeoutError:
-            self.finish_partial(state, "DEADLINE_EXCEEDED")
+            self.finish_partial(state, 'DEADLINE_EXCEEDED')
         except PolicyViolation as exc:
-            self.finish_partial(state, "POLICY_VIOLATION")
-            state.execution_history.append({"policy_error": str(exc)})
+            self.finish_partial(state, 'POLICY_VIOLATION')
+            state.execution_history.append({'policy_error': str(exc)})
         except Conflict:
             return self.store.get(state.execution_id, principal.user_id)
+        except asyncio.CancelledError:
+            if lease_lost:
+                return self.store.get(state.execution_id, principal.user_id)
+            # Preserve the checkpoint for a queue worker to recover after interruption.
+            raise
+        except httpx.HTTPStatusError as error:
+            self.finish_partial(state, 'LLM_RATE_LIMITED' if error.response.status_code == 429 else 'LLM_PROVIDER_ERROR')
+        except ValueError:
+            self.finish_partial(state, 'PLANNER_RESPONSE_INVALID')
         except Exception:
-            self.finish_partial(state, "PLANNER_OR_RUNTIME_FAILURE")
+            self.finish_partial(state, 'PLANNER_OR_RUNTIME_FAILURE')
         finally:
+            renewer.cancel()
+            with suppress(asyncio.CancelledError):
+                await renewer
             try:
                 current = self.store.get(state.execution_id, principal.user_id)
-                if current.status != "CANCELLED":
+                if current.status != 'CANCELLED' and not lease_lost:
                     self.store.save(state, lease)
             except Conflict:
                 pass
@@ -104,5 +215,5 @@ class Runtime:
     @staticmethod
     def finish_partial(state, reason):
         outcome, response = evaluate(state)
-        state.status = "FAILED"
-        state.final_response = {"partial": True, "reason": reason, "evaluation": outcome.value, **response}
+        state.status = 'FAILED'
+        state.final_response = {'partial': True, 'reason': reason, 'evaluation': outcome.value, **response}

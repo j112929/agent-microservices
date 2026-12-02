@@ -57,3 +57,14 @@ CATALOG = [
     Product(id="laptop-2", name="Forge Pro", price=1499, tags=["performance"]),
     Product(id="laptop-3", name="Titan Studio", price=2199, tags=["performance"]),
 ]
+
+
+class OperationRequest(Schema):
+    user_id: str = Field(min_length=1, max_length=100)
+    task: str = Field(min_length=1, max_length=1000)
+
+
+class OperationResponse(Schema):
+    operation_id: str
+    status: str
+    task: str

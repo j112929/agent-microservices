@@ -1,0 +1,16 @@
+{
+  "status": "passed",
+  "database": "PostgreSQL",
+  "transport": "real HTTP",
+  "authentication": "RS256 JWT",
+  "roles": [
+    "supervisor",
+    "search",
+    "analysis",
+    "operation"
+  ],
+  "approved_operations": 2,
+  "tool_calls": 10,
+  "planning_steps": 12,
+  "execution_id": "9a20276d-39af-4275-8907-34d8faffa576"
+}

@@ -6,13 +6,13 @@ build-backend = "setuptools.build_meta"
 name = "agent-microservices"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1", "httpx>=0.28,<1", "pydantic>=2.10,<3", "jsonschema>=4.23,<5", "sqlalchemy>=2.0,<3", "psycopg[binary]>=3.2,<4", "prometheus-client>=0.21,<1", "opentelemetry-sdk>=1.29,<2", "opentelemetry-exporter-otlp-proto-http>=1.29,<2"]
+dependencies = ["PyJWT[crypto]>=2.10,<3", "fastapi>=0.115,<1", "uvicorn>=0.32,<1", "httpx>=0.28,<1", "pydantic>=2.10,<3", "jsonschema>=4.23,<5", "sqlalchemy>=2.0,<3", "psycopg[binary]>=3.2,<4", "prometheus-client>=0.21,<1", "opentelemetry-sdk>=1.29,<2", "opentelemetry-exporter-otlp-proto-http>=1.29,<2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2"]
 
 [tool.setuptools.packages.find]
-include = ["agent*", "gateway*", "tools*", "services*", "observability*"]
+include = ["agent*", "gateway*", "tools*", "services*", "observability*", "infrastructure*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

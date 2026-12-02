@@ -30,7 +30,7 @@ class ToolGateway:
         self.failures = {}
         self.breaker_threshold, self.cooldown = breaker_threshold, cooldown
 
-    async def invoke(self, name: str, parameters: dict, principal: Principal, key="") -> ToolResult:
+    async def invoke(self, name: str, parameters: dict, principal: Principal, key="", approval_check=None) -> ToolResult:
         def result(**kw):
             value = ToolResult(tool=name, **kw)
             safe_name = name if name in self.registry._tools else "unknown"
@@ -45,12 +45,12 @@ class ToolGateway:
             return result(ok=False, error="UNKNOWN_TOOL")
         if not tool.required_permissions <= principal.permissions:
             return result(ok=False, error="FORBIDDEN")
-        if name == "profile" and parameters.get("user_id") != principal.user_id:
+        if name in {"profile", "job", "storage"} and parameters.get("user_id") != principal.user_id:
             return result(ok=False, error="FORBIDDEN")
         if self.authorization_hook and not self.authorization_hook(tool, parameters, principal):
             return result(ok=False, error="FORBIDDEN")
         # High impact operations require an out-of-band approval subsystem, not an LLM boolean.
-        if tool.side_effect_level == "high_impact":
+        if tool.side_effect_level == "high_impact" and not (approval_check and approval_check()):
             return result(ok=False, error="APPROVAL_REQUIRED")
         if tool.side_effect_level != "read" and tool.idempotency_support and not key:
             return result(ok=False, error="IDEMPOTENCY_KEY_REQUIRED")

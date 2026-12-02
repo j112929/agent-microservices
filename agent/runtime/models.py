@@ -8,14 +8,15 @@ from services.models import Schema
 
 class Limits(Schema):
     max_steps: int = Field(default=12, ge=1, le=50)
-    max_tokens: int = Field(default=8000, ge=100, le=50000)
+    max_tokens: int = Field(default=24000, ge=100, le=50000)
     deadline_seconds: float = Field(default=30, gt=0, le=120)
     max_tool_calls: int = Field(default=24, ge=1, le=100)
 
 
 class ExecutionRequest(Schema):
     intent: str = Field(min_length=1, max_length=4000)
-    mode: Literal["STATIC", "AGENT", "HYBRID"] = "AGENT"
+    mode: Literal["STATIC", "AGENT", "HYBRID", "SUPERVISOR"] = "AGENT"
+    background: bool = False
     max_price: float = Field(default=1500, gt=0)
     limits: Limits = Field(default_factory=Limits)
 
@@ -26,7 +27,8 @@ class ToolCall(Schema):
 
 
 class Action(Schema):
-    type: Literal["CALL_TOOL", "CALL_TOOLS_PARALLEL", "RESPOND", "ASK_CLARIFICATION", "REPLAN", "ABORT"]
+    type: Literal["CALL_TOOL", "CALL_TOOLS_PARALLEL", "RESPOND", "ASK_CLARIFICATION", "REPLAN", "ABORT", "DELEGATE", "RETURN"]
+    agent_role: Literal["search", "analysis", "operation"] | None = None
     calls: list[ToolCall] = Field(default_factory=list, max_length=8)
     message: str = Field(default="", max_length=4000)
 
@@ -47,6 +49,16 @@ class State(Schema):
     deadline: datetime
     final_response: dict | None = None
     state_version: int = 0
+    active_agent: str = "single"
+    trace_headers: dict[str, str] = Field(default_factory=dict)
+    background: bool = False
+    execution_permissions: list[str] | None = None
+    evaluation_feedback: dict = Field(default_factory=dict)
+    pending_action: Action | None = None
+    approval_id: str | None = None
+    replans: int = 0
+    planner_failures: int = 0
+    evaluation_replans: int = 0
 
     @property
     def remaining_budget(self):
@@ -57,6 +69,7 @@ class State(Schema):
     @classmethod
     def new(cls, request, user_id):
         return cls(user_id=user_id, user_intent=request.intent, limits=request.limits, max_price=request.max_price,
+                   active_agent="supervisor" if request.mode == "SUPERVISOR" else "single", background=request.background,
                    deadline=datetime.now(timezone.utc) + timedelta(seconds=request.limits.deadline_seconds))
 
 

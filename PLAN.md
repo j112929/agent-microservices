@@ -1,32 +1,44 @@
 # Implementation progress
 
-Initial executable vertical slice, 2026-12-02. The original specification is in
-`docs/SPECIFICATION.md`. Completion below means implemented and locally tested,
-not production certification. No multi-agent system is introduced.
+Updated 2026-12-02. The requested three follow-up increments are implemented in
+source and validated with deterministic model fixtures, real Groq inference and
+independent HTTP/PostgreSQL processes.
+External model acceptance passed with Groq openai/gpt-oss-20b, including a real
+Supervisor workflow and model Judge. Live tests remain opt-in to avoid unintended API use. This is not production certification.
 
-| Phase | Status | Implemented | Remaining acceptance / production work |
-| --- | --- | --- | --- |
-| 1: deterministic baseline | Implemented; container acceptance limited | Four independent typed services, static workflow, latency/fault injection, health, structured logs, request ID, W3C tracing, real HTTP smoke and benchmark | Full all-container execution on a host with sufficient disk / overlayfs; current VFS host exhausts its 8GB disk |
-| 2: tool gateway | Complete locally | Registry, discovery, schemas, authorization hook, resource ownership, endpoint allowlist, HTTP adapter and gRPC contract, structured failures | Real gRPC transport is optional and not implemented |
-| 3: single-agent planning | Complete locally | Six action types, parallel tool calls, replaceable OpenAI-compatible provider, deterministic mock, step/token/tool/deadline limits, read-only policy | External model acceptance needs credentials; arbitrary tokenizers need exact token admission |
-| 4: stateful runtime | Core implemented | PostgreSQL/SQLite checkpoints, leases, CAS, scoped idempotency keys, explicit resume/cancel/input APIs, operation result reuse, bounded jitter retries, hard limits | Automatic recovery worker, lease renewal for longer executions, migrations, durable write outbox; in-flight reads can replay after crash |
-| 5: evaluation | Partial | Deterministic completeness/consistency checks, typed outcomes, uncertainty, partial results, non-authoritative Judge extension | Real LLM judge, automatic alternative-tool recovery and generalized evidence reasoning |
-| 6: observability | Core implemented | OTLP/Jaeger traces verified across five services, Prometheus HTTP/tool/step/token/outcome metrics, 3-mode load script and recorded local sample | Cost, accuracy, unsupported-claim, replanning, CPU/memory dashboards; sustained load and chaos testing |
-| 7: hybrid routing | Core implemented | STATIC/AGENT/HYBRID, deterministic product fast path with incomplete-result agent fallback | Richer complexity/latency/transaction routing policies and shared total budgets across future workflow types |
-| 8: demos | Complete for mock fixtures | Evidence-backed product discovery and simulation regression investigation, config/log/quality mock endpoints | Real business integrations and controlled causal validation |
-| 9: security/reliability | Partial | Least privilege, profile ownership, untrusted-output boundary, credential-field redaction, per-process rate limit, circuit breakers, bulkhead, tool audit events, fail-closed high-impact approval | Production identity, internal service auth, shared rate limiting/caching with Redis, free-text PII filtering, out-of-band human approval, immutable audit retention, network-level egress controls |
+## Requested increments
 
-## Validation
+| Increment | Implemented and checked | Open validation / deployment dependency |
+| --- | --- | --- |
+| Real-provider single-agent loop | OpenAI-compatible structured planner, explicit provider selection, malformed-response feedback, bounded replanning, independent index fallback, deterministic evidence requirements, optional real-model Judge, shared token/deadline admission | Groq single-agent + Judge and full supervised HTTP/PostgreSQL acceptance passed; other providers require their own acceptance |
+| Durable stateful workflow | Atomic SQL job submission, independent worker, renewable/fenced queue and execution leases, automatic crash takeover, planned-action journal, incremental result checkpoints, conservative crash token accounting, cancellation, JWT identity and internal service credential, additive table bootstrap | Production signing-key rotation, destructive schema migrations and longer endurance/chaos runs |
+| Supervisor + specialists | Typed delegation/return, Search/Analysis/Operation scopes, cross-domain evidence aggregation, global budget, independent-identity approvals, atomic approval+continuation+queue reset, durable downstream idempotency | Job/Storage are deterministic mocks; real business job execution and object storage are integrations, not implemented infrastructure |
 
-See `docs/VALIDATION.md` and `docs/benchmark-local.json`. Automated tests and actual
-HTTP/DB/trace checks passed. SQLite is used in isolated tests; real-network smoke
-uses PostgreSQL. External model and full all-container validation are explicitly
-unverified. Redis is provisioned but not used for current correctness.
+## Original specification mapping
 
-## Next implementation increments
+| Phase | Current status |
+| --- | --- |
+| 1: deterministic baseline | Independent services, static orchestration, fault/latency injection, HTTP tracing and baseline benchmark implemented. Full all-container startup remains limited by this 8GB/VFS machine. |
+| 2: tool gateway | Registry, discovery, schema validation, permissions, endpoint allowlist, HTTP execution, gRPC extension contract implemented. |
+| 3: planner and routing | Structured actions, bounded single-agent execution, mock/real provider selection, parallel tools and feedback-driven replanning implemented. Real-provider contract tests and Groq live acceptance pass. |
+| 4: stateful runtime | PostgreSQL/SQLite checkpoints, SQL queue, renewable leases, automatic recovery, CAS, cancellation and downstream idempotency implemented; actual SIGKILL and PostgreSQL takeover checks pass. |
+| 5: evaluation | Deterministic multi-domain evidence checks, concrete index fallback, uncertainty/partial answers, bounded replanning, optional OpenAI-compatible Judge implemented. Arbitrary-domain evaluation remains an extension. |
+| 6: observability | OTLP trace context persists through queue; role/tool/worker spans and worker Prometheus endpoint added. Monetary cost/quality dashboards and endurance performance still pending. |
+| 7: hybrid | STATIC/AGENT/HYBRID and SUPERVISOR modes implemented. General transaction/complexity routing policies remain configurable future work. |
+| 8: demonstrations | Product, regression, and combined search+analysis+approved job/storage workflow verified over real HTTP with PostgreSQL. All business data/effects remain mock fixtures. |
+| 9: security/reliability | JWT signature/claim validation, server scope caps, identity/role isolation, internal credentials, exact-action independent approval, redaction, circuit breakers, bulkheads and audit events implemented. Distributed rate limiting, free-text PII filtering, network egress policy and immutable audit retention remain deployment work. |
 
-1. Finish failure-driven replanning and alternative-tool evaluation scenarios.
-2. Add a background recovery worker, migrations and crash-window tests on PostgreSQL.
-3. Wire Redis-backed shared limits/cache and production authentication.
-4. Integrate an optional real LLM judge without overriding deterministic policies.
-5. Add cost/quality metrics, endurance benchmarks and network/approval hardening.
+## Evidence
+
+- `docs/VALIDATION.md`: current and historical verification details.
+- `docs/acceptance-local.json`: deterministic independent-process HTTP/PostgreSQL/JWT run.
+- `docs/acceptance-groq.json`: real Groq Supervisor, three specialists, approved writes and model Judge; 12 traced services.
+- `tests/integration/test_crash_process.py`: real SIGKILL recovery.
+- `tests/integration/test_next_runtime.py`: leases, fallback, scopes, remote-commit replay.
+- `tests/integration/test_auth_approval.py`: JWT, approvals and tenant/idempotency isolation.
+- `tests/integration/test_model_loop.py`: structured provider loop and model Judge contract.
+- `tests/evaluation/test_live_llm.py`: opt-in external inference acceptance.
+
+No Redis correctness dependency is introduced. Specialists are sequential logical
+agents under a shared execution; tool calls can be concurrent. No unbounded nested
+agent creation or independent child budgets are allowed.

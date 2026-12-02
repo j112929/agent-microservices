@@ -7,45 +7,105 @@ x-service: &service
     interval: 5s
     timeout: 3s
     retries: 15
+x-runtime: &runtime
+  DATABASE_URL: postgresql+psycopg://agent:local-development@postgres:5432/agent
+  SERVICE_TOKEN: ${SERVICE_TOKEN:-}
+  AUTH_MODE: ${AUTH_MODE:-demo}
+  API_PERMISSIONS: ${API_PERMISSIONS:-search:read index:read profile:read inventory:read pricing:read metrics:read config:read logs:read quality:read job:write storage:write}
+  API_TOKEN: ${API_TOKEN:-local-development-token}
+  JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+  JWT_ISSUER: ${JWT_ISSUER:-}
+  JWT_AUDIENCE: ${JWT_AUDIENCE:-}
+  JWT_ALGORITHM: ${JWT_ALGORITHM:-RS256}
+  LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-}
+  LLM_JUDGE: ${LLM_JUDGE:-false}
+  LLM_MAX_COMPLETION_TOKENS: ${LLM_MAX_COMPLETION_TOKENS:-2000}
+  LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
 services:
   search:
     <<: *service
-    environment: {SERVICE_NAME: search, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+    environment: {SERVICE_NAME: search, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   profile:
     <<: *service
-    environment: {SERVICE_NAME: profile, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+    environment: {SERVICE_NAME: profile, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   inventory:
     <<: *service
-    environment: {SERVICE_NAME: inventory, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+    environment: {SERVICE_NAME: inventory, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   pricing:
     <<: *service
-    environment: {SERVICE_NAME: pricing, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+    environment: {SERVICE_NAME: pricing, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   metrics:
     <<: *service
-    environment: {SERVICE_NAME: metrics, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+    environment: {SERVICE_NAME: metrics, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   config:
     <<: *service
-    environment: {SERVICE_NAME: config, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+    environment: {SERVICE_NAME: config, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   logs:
     <<: *service
-    environment: {SERVICE_NAME: logs, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+    environment: {SERVICE_NAME: logs, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   quality:
     <<: *service
-    environment: {SERVICE_NAME: quality, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+    environment: {SERVICE_NAME: quality, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   gateway:
     <<: *service
     command: ["uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8100"]
     ports: ["3000:8100"]
-    environment:
-      DATABASE_URL: postgresql+psycopg://agent:local-development@postgres:5432/agent
-      API_TOKEN: ${API_TOKEN:-local-development-token}
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    environment: *runtime
     depends_on:
-      postgres: {condition: service_healthy}
+      schema: {condition: service_completed_successfully}
       search: {condition: service_healthy}
       profile: {condition: service_healthy}
       inventory: {condition: service_healthy}
       pricing: {condition: service_healthy}
+  index:
+    <<: *service
+    environment: {SERVICE_NAME: index, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  job:
+    <<: *service
+    environment:
+      SERVICE_NAME: job
+      SERVICE_TOKEN: ${SERVICE_TOKEN:-}
+      SERVICE_DATABASE_URL: postgresql+psycopg://agent:local-development@postgres:5432/agent
+    depends_on:
+      schema: {condition: service_completed_successfully}
+  storage:
+    <<: *service
+    environment:
+      SERVICE_NAME: storage
+      SERVICE_TOKEN: ${SERVICE_TOKEN:-}
+      SERVICE_DATABASE_URL: postgresql+psycopg://agent:local-development@postgres:5432/agent
+    depends_on:
+      schema: {condition: service_completed_successfully}
+  schema:
+    <<: *service
+    restart: "no"
+    command: ["python", "-m", "infrastructure.migrate"]
+    healthcheck: {disable: true}
+    environment: *runtime
+    depends_on:
+      postgres: {condition: service_healthy}
+  worker:
+    <<: *service
+    command: ["python", "-m", "agent.runtime.worker"]
+    healthcheck: {disable: true}
+    environment: *runtime
+    depends_on:
+      schema: {condition: service_completed_successfully}
+      job: {condition: service_healthy}
+      storage: {condition: service_healthy}
+      search: {condition: service_healthy}
+      profile: {condition: service_healthy}
+      pricing: {condition: service_healthy}
+      inventory: {condition: service_healthy}
+      index: {condition: service_healthy}
+      metrics: {condition: service_healthy}
+      config: {condition: service_healthy}
+      logs: {condition: service_healthy}
+      quality: {condition: service_healthy}
   postgres:
     image: postgres:16-alpine
     environment: {POSTGRES_USER: agent, POSTGRES_PASSWORD: local-development, POSTGRES_DB: agent}

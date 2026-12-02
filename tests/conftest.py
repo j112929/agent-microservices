@@ -10,12 +10,13 @@ from tools.registry.core import Principal
 
 
 @pytest.fixture
-async def stack():
-    apps = {name: create_app(name) for name in ("search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality")}
+async def stack(tmp_path, monkeypatch):
+    monkeypatch.setenv("SERVICE_DATABASE_URL", f"sqlite:///{tmp_path}/effects.db")
+    apps = {name: create_app(name) for name in ("search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality", "index", "job", "storage")}
     class RoutingTransport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
             return await httpx.ASGITransport(app=apps[request.url.host]).handle_async_request(request)
     async with httpx.AsyncClient(transport=RoutingTransport()) as client:
         registry = build_registry()
-        principal = Principal("demo", frozenset(f"{n}:read" for n in apps))
+        principal = Principal("demo", frozenset(f"{n}:write" if n in {"job", "storage"} else f"{n}:read" for n in apps))
         yield ToolGateway(registry, HTTPAdapter(client)), principal

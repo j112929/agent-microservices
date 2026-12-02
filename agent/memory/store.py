@@ -15,7 +15,8 @@ class Conflict(Exception):
 
 class StateStore:
     """CAS checkpoints plus bounded worker leases. SQLite locally, PostgreSQL in Compose."""
-    def __init__(self, url="sqlite:///executions.db"):
+    def __init__(self, url="sqlite:///executions.db", lease_seconds=15):
+        self.lease_seconds = lease_seconds
         self.engine = create_engine(url, **({"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {}))
         meta = MetaData()
         self.table = Table("executions", meta,
@@ -24,14 +25,28 @@ class StateStore:
             Column("version", Integer, nullable=False), Column("body", Text, nullable=False),
             Column("lease", String(36)), Column("lease_until", Float, default=0))
         meta.create_all(self.engine)
+        from agent.runtime.queue import Queue
+        self.queue = Queue(self.engine, lease_seconds)
 
     def create(self, state, key, request):
-        scoped_key = hashlib.sha256(f"{state.user_id}:{key or uuid4()}".encode()).hexdigest()
+        scoped_key = hashlib.sha256(json.dumps([state.user_id, key or str(uuid4())]).encode()).hexdigest()
         fingerprint = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        if key:
+            # Preserve pre-upgrade keys only when the stored owner also matches.
+            legacy = hashlib.sha256(f"{state.user_id}:{key}".encode()).hexdigest()
+            with self.engine.connect() as c:
+                old = c.execute(select(self.table).where(self.table.c.key == legacy,
+                    self.table.c.owner == state.user_id)).mappings().first()
+            if old:
+                if old['fingerprint'] != fingerprint:
+                    raise Conflict('idempotency key reused with different request')
+                return State.model_validate_json(old['body'])
         try:
             with self.engine.begin() as c:
                 c.execute(insert(self.table).values(id=state.execution_id, owner=state.user_id, key=scoped_key,
                           fingerprint=fingerprint, version=0, body=state.model_dump_json(), lease_until=0))
+                if state.background:
+                    self.queue.insert(c, state)
             return state
         except IntegrityError:
             with self.engine.connect() as c:
@@ -52,20 +67,24 @@ class StateStore:
         with self.engine.begin() as c:
             changed = c.execute(update(self.table).where(self.table.c.id == state.execution_id,
                 self.table.c.version == state.state_version, self.table.c.lease_until < time.time())
-                .values(lease=lease, lease_until=time.time() + 130)).rowcount
+                .values(lease=lease, lease_until=time.time() + self.lease_seconds)).rowcount
             if changed != 1:
                 raise Conflict("execution already running or state changed")
         return lease
 
-    def save(self, state, lease):
+    def save(self, state, lease, connection=None):
         old = state.state_version
         snapshot = state.model_copy(update={"state_version": old + 1})
-        with self.engine.begin() as c:
-            changed = c.execute(update(self.table).where(self.table.c.id == state.execution_id,
-                self.table.c.version == old, self.table.c.lease == lease, self.table.c.lease_until > time.time())
-                .values(body=snapshot.model_dump_json(), version=old + 1)).rowcount
-            if changed != 1:
-                raise Conflict("checkpoint changed or lease expired")
+        statement = (update(self.table).where(self.table.c.id == state.execution_id,
+            self.table.c.version == old, self.table.c.lease == lease, self.table.c.lease_until > time.time())
+            .values(body=snapshot.model_dump_json(), version=old + 1))
+        if connection is not None:
+            changed = connection.execute(statement).rowcount
+        else:
+            with self.engine.begin() as c:
+                changed = c.execute(statement).rowcount
+        if changed != 1:
+            raise Conflict("checkpoint changed or lease expired")
         state.state_version = old + 1
 
     def release(self, state, lease):
@@ -85,3 +104,11 @@ class StateStore:
                          .values(version=state.state_version, body=state.model_dump_json())).rowcount != 1:
                 raise Conflict("state changed; retry cancellation")
         return state
+
+    def renew(self, state, lease):
+        with self.engine.begin() as c:
+            changed = c.execute(update(self.table).where(self.table.c.id == state.execution_id,
+                self.table.c.lease == lease, self.table.c.lease_until > time.time())
+                .values(lease_until=time.time() + self.lease_seconds)).rowcount
+            if changed != 1:
+                raise Conflict("execution lease lost")

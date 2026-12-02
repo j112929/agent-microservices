@@ -1,3 +1,37 @@
+# Follow-up validation: durable supervised execution
+
+Date: 2026-12-02.
+
+- Default suite: 45 passed, 2 opt-in tests skipped. Final PostgreSQL-enabled suite:
+  46 passed, 1 live-model test skipped; the Groq live-model test was separately
+  enabled and passed (1 passed). All 47 tests were exercised successfully across
+  these runs.
+- A separate worker process was actually SIGKILLed after committing a tool checkpoint;
+  another worker reclaimed the leases without repeating that successful tool.
+- Replay after remote job commit, before local result checkpoint, produced one durable effect.
+- Malformed model output triggers bounded feedback/replanning; schema-compatible
+  planner/Judge interactions are exercised with a wire-format model fixture.
+- Groq `openai/gpt-oss-20b` live planner + Judge test separately enabled and passed.
+- Full real-model acceptance passed over actual HTTP/PostgreSQL/JWT: all four agent
+  roles, 14 planning turns, 10 tools, one independent batch approval covering both
+  Job and Storage writes, no clarification required. Model Judge: SATISFIED.
+  Accounted tokens: 27,888 including conservative reservations, not a billing claim.
+  See `acceptance-groq.json`. Quota 429s were handled within the original deadline.
+- Jaeger confirms the same asynchronous trace across gateway, worker and ten
+  downstream services: 12 service identities, 84 spans. Signing/private/API keys
+  were temporary and were not committed.
+- Deterministic-planner baseline: real PostgreSQL + independent services + independent worker + RS256 JWT:
+  Supervisor → Search → Analysis → Operation completed in 12 planning turns and
+  10 tool calls. Two writes were independently approved. Requester approval attempts
+  and cross-user state reads were rejected. See `acceptance-local.json`.
+- Additive schema bootstrap, Compose config, queue ownership and stale-worker fencing
+  are checked. Full all-container startup remains unverified due to VFS disk limits.
+
+The benchmark below predates the follow-up changes and is historical, not a new
+performance claim for the supervised runtime.
+
+---
+
 # Validation record
 
 Date: 2026-12-02. Python 3.12.14. All data and planner decisions are synthetic.

@@ -1,4 +1,5 @@
 from typing import Protocol
+import os
 
 import httpx
 
@@ -21,7 +22,7 @@ class HTTPAdapter:
 
     async def execute(self, tool, parameters, idempotency_key):
         async with self.client.stream("POST", tool.service_endpoint, json=parameters,
-                                      headers={**headers(), "idempotency-key": idempotency_key},
+                                      headers={**headers(), "idempotency-key": idempotency_key, "x-service-token": os.getenv("SERVICE_TOKEN", "")},
                                       timeout=tool.timeout, follow_redirects=False) as response:
             response.raise_for_status()
             payload = bytearray()

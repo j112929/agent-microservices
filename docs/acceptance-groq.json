@@ -1,0 +1,36 @@
+{
+  "status": "passed",
+  "database": "PostgreSQL",
+  "transport": "real HTTP",
+  "authentication": "RS256 JWT",
+  "roles": [
+    "supervisor",
+    "search",
+    "analysis",
+    "operation"
+  ],
+  "approved_operations": 1,
+  "clarifications": 0,
+  "tool_calls": 10,
+  "planning_steps": 14,
+  "tokens": 27888,
+  "model": "openai/gpt-oss-20b",
+  "execution_id": "9367bb91-fe40-4dcb-8211-a63c2142ea3a",
+  "judge": "SATISFIED",
+  "trace_services": [
+    "config",
+    "gateway",
+    "inventory",
+    "job",
+    "logs",
+    "metrics",
+    "pricing",
+    "profile",
+    "quality",
+    "search",
+    "storage",
+    "worker"
+  ],
+  "trace_spans": 84,
+  "token_accounting": "reported usage plus conservative reservations for unreported failed responses"
+}

@@ -5,7 +5,16 @@ flowchart TD
   C[Client] --> G[FastAPI gateway: authentication and rate limit]
   G --> R[Intent router]
   R --> S[Static product workflow]
-  R --> A[Bounded single-agent runtime]
+  R --> A[Bounded single-agent / supervised runtime]
+  G --> Q[(Durable SQL task queue)]
+  Q --> W[Independent worker with renewable lease]
+  W --> A
+  A --> SU[Supervisor]
+  SU --> SA[Search Agent]
+  SU --> AA[Analysis Agent]
+  SU --> OA[Operation Agent]
+  OA --> AP[Independent identity approval]
+  AP --> T
   A --> P[Replaceable planner: mock or OpenAI-compatible]
   P --> V[Deterministic policy validation]
   V --> T[Restricted tool gateway]
@@ -34,3 +43,12 @@ configuration, log and data-quality evidence. Explanations distinguish observed
 changes from causal hypotheses. Missing evidence remains explicitly missing.
 
 For detailed tradeoffs, operational limits and production gaps, see ADRs and PLAN.
+
+
+Follow-up: specialists share one persisted budget and evidence state. Their role
+allowlists are checked independently of tool permission strings. A supervisor
+cannot call business tools. The queue stores W3C trace context, so asynchronous
+worker spans and downstream service spans continue the initiating request trace.
+Worker metrics are exposed internally on port 9101. JWT mode replaces the demo
+identity with issuer-verified subjects and capped scopes. Approved writes retain
+the original owner, exact action and stable downstream idempotency key.

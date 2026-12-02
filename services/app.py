@@ -1,19 +1,20 @@
 import asyncio
 import os
+import hmac
 import random
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Header
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.responses import Response
 
 from observability.instrumentation import configure_tracing, instrument
 from services.models import (CATALOG, EvidenceResponse, InventoryResponse, PricingResponse,
                              ProductsRequest, ProfileRequest, ProfileResponse, RunRequest,
-                             SearchRequest, SearchResponse)
+                             SearchRequest, SearchResponse, OperationRequest, OperationResponse)
 
 
 def create_app(kind: str, latency_ms: float | None = None, failure_rate: float | None = None):
-    if kind not in {"search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality"}:
+    if kind not in {"search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality", "index", "job", "storage"}:
         raise ValueError("unknown service")
     delay = float(os.getenv("SIMULATED_LATENCY_MS", "0")) if latency_ms is None else latency_ms
     failures = float(os.getenv("FAILURE_RATE", "0")) if failure_rate is None else failure_rate
@@ -30,17 +31,26 @@ def create_app(kind: str, latency_ms: float | None = None, failure_rate: float |
     async def metrics():
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-    async def simulation():
+    async def simulation(x_service_token: str = Header(default="")):
+        expected = os.getenv("SERVICE_TOKEN")
+        if expected and not hmac.compare_digest(x_service_token, expected):
+            raise HTTPException(401, "invalid internal service credential")
         await asyncio.sleep(delay / 1000)
         if random.random() < failures:
             raise HTTPException(503, detail={"code": "SIMULATED_FAILURE", "retryable": True})
 
-    if kind == "search":
+    if kind in {"search", "index"}:
         @app.post("/execute", response_model=SearchResponse, dependencies=[Depends(simulation)])
         async def search(body: SearchRequest):
             terms = body.query.lower().split()
             return SearchResponse(products=[p for p in CATALOG if p.price <= body.max_price and
                                   ("laptop" in terms or any(t in (p.name + " " + " ".join(p.tags)).lower() for t in terms))])
+    elif kind in {"job", "storage"}:
+        from services.operations import Operations
+        operations = Operations()
+        @app.post("/execute", response_model=OperationResponse, dependencies=[Depends(simulation)])
+        async def operation(body: OperationRequest, idempotency_key: str = Header(default="")):
+            return operations.execute(kind, body, idempotency_key)
     elif kind == "profile":
         @app.post("/execute", response_model=ProfileResponse, dependencies=[Depends(simulation)])
         async def profile(body: ProfileRequest):
