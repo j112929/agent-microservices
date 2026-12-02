@@ -1,0 +1,68 @@
+x-service: &service
+  build: .
+  image: agent-microservices:local
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8100/health')"]
+    interval: 5s
+    timeout: 3s
+    retries: 15
+services:
+  search:
+    <<: *service
+    environment: {SERVICE_NAME: search, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  profile:
+    <<: *service
+    environment: {SERVICE_NAME: profile, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  inventory:
+    <<: *service
+    environment: {SERVICE_NAME: inventory, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  pricing:
+    <<: *service
+    environment: {SERVICE_NAME: pricing, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  metrics:
+    <<: *service
+    environment: {SERVICE_NAME: metrics, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  config:
+    <<: *service
+    environment: {SERVICE_NAME: config, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  logs:
+    <<: *service
+    environment: {SERVICE_NAME: logs, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  quality:
+    <<: *service
+    environment: {SERVICE_NAME: quality, OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  gateway:
+    <<: *service
+    command: ["uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8100"]
+    ports: ["3000:8100"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://agent:local-development@postgres:5432/agent
+      API_TOKEN: ${API_TOKEN:-local-development-token}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    depends_on:
+      postgres: {condition: service_healthy}
+      search: {condition: service_healthy}
+      profile: {condition: service_healthy}
+      inventory: {condition: service_healthy}
+      pricing: {condition: service_healthy}
+  postgres:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: agent, POSTGRES_PASSWORD: local-development, POSTGRES_DB: agent}
+    volumes: ["state:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent"]
+      interval: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+  jaeger:
+    image: jaegertracing/all-in-one:1.64.0
+    environment: {COLLECTOR_OTLP_ENABLED: "true"}
+    ports: ["127.0.0.1:16686:16686"]
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes: ["./infrastructure/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+volumes:
+  state:

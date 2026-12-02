@@ -1,0 +1,6 @@
+# Overlay for running application processes natively with real PostgreSQL and OTLP.
+services:
+  postgres:
+    ports: ["127.0.0.1:5432:5432"]
+  jaeger:
+    ports: ["127.0.0.1:4318:4318"]

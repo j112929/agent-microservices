@@ -1,0 +1,14 @@
+*
+!requirements.txt
+!agent/
+!agent/**
+!gateway/
+!gateway/**
+!tools/
+!tools/**
+!services/
+!services/**
+!observability/
+!observability/**
+**/__pycache__/
+**/*.pyc

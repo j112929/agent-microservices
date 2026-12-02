@@ -1,0 +1,35 @@
+{
+  "STATIC": {
+    "requests": 20,
+    "concurrency": 4,
+    "qps": 39.06604661715174,
+    "p50_seconds": 0.07875173999991603,
+    "p95_seconds": 0.18323929399991812,
+    "p99_seconds": 0.18441014400002587,
+    "error_rate": 0.0,
+    "tool_calls": 80,
+    "tokens": 0
+  },
+  "AGENT": {
+    "requests": 20,
+    "concurrency": 4,
+    "qps": 15.486047302895827,
+    "p50_seconds": 0.22357846900001732,
+    "p95_seconds": 0.37883549599996513,
+    "p99_seconds": 0.3841402940000762,
+    "error_rate": 0.0,
+    "tool_calls": 80,
+    "tokens": 1200
+  },
+  "HYBRID": {
+    "requests": 20,
+    "concurrency": 4,
+    "qps": 46.834744073879726,
+    "p50_seconds": 0.08434448099990277,
+    "p95_seconds": 0.09737583300000097,
+    "p99_seconds": 0.0983811239999568,
+    "error_rate": 0.0,
+    "tool_calls": 80,
+    "tokens": 0
+  }
+}
