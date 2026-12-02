@@ -22,6 +22,8 @@ class ToolDefinition(BaseModel):
     required_permissions: frozenset[str]
     side_effect_level: Literal["read", "write", "high_impact"] = "read"
     idempotency_support: bool = False
+    fallback_for: str | None = None
+    compensation_endpoint: str | None = None
 
     def llm_schema(self):
         return {"type": "function", "function": {"name": self.name, "description": self.description,
@@ -47,6 +49,14 @@ class Registry:
             raise ValueError("endpoint not allowlisted")
         Draft202012Validator.check_schema(tool.input_schema)
         Draft202012Validator.check_schema(tool.output_schema)
+        if tool.compensation_endpoint and (tool.compensation_endpoint not in self.allowed_endpoints or not tool.idempotency_support):
+            raise ValueError('compensation must be allowlisted and idempotent')
+        if tool.fallback_for:
+            base = self._tools.get(tool.fallback_for)
+            if base is None or base.fallback_for or base.side_effect_level != 'read' or tool.side_effect_level != 'read':
+                raise ValueError('fallbacks require a canonical read tool')
+            if base.input_schema != tool.input_schema or base.output_schema != tool.output_schema or not base.required_permissions <= tool.required_permissions:
+                raise ValueError('fallback schemas and permissions must match the canonical contract')
         self._tools[tool.name] = tool.model_copy(deep=True)
 
     def get(self, name):

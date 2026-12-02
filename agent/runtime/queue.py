@@ -19,9 +19,11 @@ class Queue:
         connection.execute(insert(self.table).values(execution_id=state.execution_id, owner=state.user_id,
                            status='PENDING', attempts=0, available=time.time(), lease_until=0))
 
-    def requeue(self, state, connection=None):
+    def requeue(self, state, connection=None, allow_running=True):
         statement = (update(self.table).where(self.table.c.execution_id == state.execution_id)
                      .values(status='PENDING', available=time.time(), lease=None, lease_until=0))
+        if not allow_running:
+            statement = statement.where((self.table.c.status != 'RUNNING') | (self.table.c.lease_until < time.time()))
         if connection is not None:
             connection.execute(statement)
         else:

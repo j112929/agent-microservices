@@ -11,8 +11,9 @@ from agent.evaluator.core import Outcome, evaluate
 from agent.memory.approvals import Approvals
 from agent.memory.store import Conflict
 from agent.runtime.models import BudgetExceeded
+from agent.router.recovery import alternative
 from agent.policy.engine import PolicyViolation, validate_action
-from observability.instrumentation import OUTCOMES, STEPS, TOKENS, tracer
+from observability.instrumentation import OUTCOMES, STEPS, TOKENS, FALLBACKS, tracer
 
 TERMINAL = {'COMPLETED', 'FAILED', 'CANCELLED', 'WAITING_FOR_INPUT', 'WAITING_FOR_APPROVAL'}
 
@@ -21,6 +22,7 @@ class Runtime:
     def __init__(self, gateway, provider, store, judge=None):
         self.gateway, self.provider, self.store, self.judge = gateway, provider, store, judge
         self.approvals = Approvals(store.engine)
+        self.saga = store.saga
 
     async def assess(self, state, lease):
         if self.judge:
@@ -30,9 +32,12 @@ class Runtime:
     async def run(self, state, principal):
         if state.user_id != principal.user_id:
             raise PermissionError("execution ownership mismatch")
+        if state.execution_permissions is None:
+            state.execution_permissions = sorted(principal.permissions)
         if state.execution_permissions is not None:
             principal = Principal(principal.user_id, principal.permissions & frozenset(state.execution_permissions))
-        if state.status in TERMINAL:
+        recovery = self.saga.recovering(state)
+        if state.status in TERMINAL and not (state.status in {'FAILED', 'CANCELLED'} and self.saga.rows(state)):
             return state
         lease = self.store.acquire(state)
         task = asyncio.current_task()
@@ -51,6 +56,14 @@ class Runtime:
 
         renewer = asyncio.create_task(heartbeat())
         try:
+            if recovery or state.status in {'FAILED', 'CANCELLED'}:
+                if state.status != 'CANCELLED':
+                    self.finish_partial(state, 'RECOVERING_FAILED_WORKFLOW')
+                self.saga.begin(state, state.status)
+                await self.saga.settle(state, self.gateway, principal, self.approvals)
+                self.attach_recovery(state)
+                self.store.save(state, lease)
+                return state
             remaining = (state.deadline - datetime.now(timezone.utc)).total_seconds()
             if remaining <= 0:
                 raise TimeoutError
@@ -68,13 +81,16 @@ class Runtime:
                             break
                         state.status = 'PLANNING'
                         self.store.save(state, lease)
+                        fallback = alternative(state, self.gateway.registry, scoped)
                         provider = self.provider
                         from agent.planner.providers import MockProvider
                         if state.active_agent == 'supervisor' and isinstance(provider, MockProvider):
                             provider = SupervisorMock()
                         snapshot = state.model_copy(deep=True)
+                        if state.use_memory:
+                            snapshot.memory_context = self.store.memory.recall(principal, state.user_intent)
                         schemas = [t.llm_schema() for t in self.gateway.registry.discover(scoped)]
-                        reservation = provider.reserve_tokens(snapshot, schemas) if hasattr(provider, 'reserve_tokens') else 0
+                        reservation = provider.reserve_tokens(snapshot, schemas) if not fallback and hasattr(provider, 'reserve_tokens') else 0
                         if reservation > state.remaining_budget['tokens']:
                             raise BudgetExceeded('planner reservation exceeds budget')
                         # Durable precharge bounds unreported inference usage if a process dies mid-request.
@@ -84,7 +100,7 @@ class Runtime:
                         self.store.save(state, lease)
                         try:
                             with tracer.start_as_current_span('planning.' + state.active_agent):
-                                action, tokens = await provider.decide(snapshot, schemas)
+                                action, tokens = (fallback, 0) if fallback else await provider.decide(snapshot, schemas)
                         except (httpx.HTTPError, ValueError) as error:
                             state.replans += 1
                             state.planner_failures += 1
@@ -98,6 +114,10 @@ class Runtime:
                                 raise
                             self.store.save(state, lease)
                             continue
+                        if fallback:
+                            FALLBACKS.labels(fallback.calls[0].name).inc()
+                            state.replans += 1
+                            state.execution_history.append({'fallback': fallback.calls[0].name})
                         state.planner_failures = 0
                         if not isinstance(tokens, int) or tokens < 0:
                             raise ValueError('invalid token accounting')
@@ -108,6 +128,11 @@ class Runtime:
                             self.finish_partial(state, 'TOKEN_BUDGET_EXHAUSTED')
                             break
                         validate_action(action, state, self.gateway.registry, scoped)
+                        writes_planned = [self.gateway.registry.get(call.name) for call in action.calls
+                                          if self.gateway.registry.get(call.name).side_effect_level != 'read']
+                        action.compensate_on_failure = bool(state.rollback_on_failure and writes_planned)
+                        if action.compensate_on_failure and any(not tool.compensation_endpoint for tool in writes_planned):
+                            raise PolicyViolation('write lacks an approved compensation contract')
                         state.pending_action = action
                         # Reserve logical invocations before dispatch. Retries are separately bounded.
                         state.tool_calls += len(action.calls)
@@ -130,9 +155,15 @@ class Runtime:
                             fingerprint = hashlib.sha256(json.dumps(call.model_dump(), sort_keys=True).encode()).hexdigest()
                             if fingerprint in state.operations and state.operations[fingerprint]['ok']:
                                 return call.name, fingerprint, state.operations[fingerprint]
+                            key = f'{state.execution_id}:{fingerprint}'
+                            reversible = action.compensate_on_failure and self.gateway.registry.get(call.name).side_effect_level != 'read'
+                            if reversible:
+                                self.saga.intent(state, action, call, key)
                             result = await self.gateway.invoke(call.name, call.parameters, scoped,
-                                f'{state.execution_id}:{fingerprint}',
+                                key,
                                 approval_check=lambda: self.approvals.valid(state.approval_id, state, action))
+                            if reversible and result.ok:
+                                self.saga.applied(key, result.model_dump())
                             return call.name, fingerprint, result.model_dump()
                         tasks = [asyncio.create_task(invoke(call)) for call in action.calls]
                         try:
@@ -199,18 +230,44 @@ class Runtime:
         except Exception:
             self.finish_partial(state, 'PLANNER_OR_RUNTIME_FAILURE')
         finally:
-            renewer.cancel()
-            with suppress(asyncio.CancelledError):
-                await renewer
             try:
                 current = self.store.get(state.execution_id, principal.user_id)
-                if current.status != 'CANCELLED' and not lease_lost:
+                if not lease_lost and (current.status == 'CANCELLED' or state.status in {'FAILED', 'CANCELLED'}):
+                    # A cancellation advances the version; preserve it while settling only
+                    # already-approved reversals, never scheduling new forward actions.
+                    if current.status == 'CANCELLED':
+                        state.status = 'CANCELLED'
+                        state.state_version = current.state_version
+                    self.saga.begin(state, (state.final_response or {}).get('reason', state.status))
+                    await self.saga.settle(state, self.gateway, principal, self.approvals)
+                    self.attach_recovery(state)
+                if not lease_lost:
                     self.store.save(state, lease)
             except Conflict:
                 pass
-            self.store.release(state, lease)
+            finally:
+                renewer.cancel()
+                with suppress(asyncio.CancelledError):
+                    await renewer
+                self.store.release(state, lease)
         OUTCOMES.labels(state.status).inc()
         return state
+
+    def attach_recovery(self, state):
+        report = self.saga.report(state)
+        if report:
+            if state.final_response is None:
+                state.final_response = {}
+            state.final_response['recovery'] = report
+            if any(row['status'] in {'COMPENSATED', 'UNDO_PENDING', 'MANUAL_REQUIRED'} for row in report):
+                state.final_response['evaluation'] = Outcome.INSUFFICIENT_INFORMATION.value
+                message = 'Requested effects were reversed or require recovery verification after workflow failure.'
+                uncertainties = state.final_response.setdefault('uncertainties', [])
+                if message not in uncertainties:
+                    uncertainties.append(message)
+            for row in report:
+                if row['status'] == 'COMPENSATED' and row['tool'] in state.final_response.get('evidence', {}):
+                    state.final_response['evidence'][row['tool']] = {'status': 'compensated'}
 
     @staticmethod
     def finish_partial(state, reason):

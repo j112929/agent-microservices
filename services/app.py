@@ -14,7 +14,7 @@ from services.models import (CATALOG, EvidenceResponse, InventoryResponse, Prici
 
 
 def create_app(kind: str, latency_ms: float | None = None, failure_rate: float | None = None):
-    if kind not in {"search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality", "index", "job", "storage"}:
+    if kind not in {"search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality", "index", "job", "storage", "metrics_archive", "logs_archive", "pricing_cache"}:
         raise ValueError("unknown service")
     delay = float(os.getenv("SIMULATED_LATENCY_MS", "0")) if latency_ms is None else latency_ms
     failures = float(os.getenv("FAILURE_RATE", "0")) if failure_rate is None else failure_rate
@@ -51,6 +51,9 @@ def create_app(kind: str, latency_ms: float | None = None, failure_rate: float |
         @app.post("/execute", response_model=OperationResponse, dependencies=[Depends(simulation)])
         async def operation(body: OperationRequest, idempotency_key: str = Header(default="")):
             return operations.execute(kind, body, idempotency_key)
+        @app.post('/compensate', response_model=OperationResponse, dependencies=[Depends(simulation)])
+        async def compensate(body: OperationRequest, idempotency_key: str = Header(default='')):
+            return operations.compensate(kind, body, idempotency_key)
     elif kind == "profile":
         @app.post("/execute", response_model=ProfileResponse, dependencies=[Depends(simulation)])
         async def profile(body: ProfileRequest):
@@ -59,7 +62,7 @@ def create_app(kind: str, latency_ms: float | None = None, failure_rate: float |
         @app.post("/execute", response_model=InventoryResponse, dependencies=[Depends(simulation)])
         async def inventory(body: ProductsRequest):
             return InventoryResponse(available={pid: pid == "laptop-1" for pid in body.product_ids})
-    elif kind == "pricing":
+    elif kind in {"pricing", "pricing_cache"}:
         @app.post("/execute", response_model=PricingResponse, dependencies=[Depends(simulation)])
         async def pricing(body: ProductsRequest):
             return PricingResponse(prices={p.id: p.price for p in CATALOG if p.id in body.product_ids})
@@ -72,7 +75,8 @@ def create_app(kind: str, latency_ms: float | None = None, failure_rate: float |
                 "logs": {"warnings": ["solver convergence warning increased after configuration change"]},
                 "quality": {"valid": True, "missing_ratio": 0.0},
             }
-            return EvidenceResponse(source=kind, findings={"baseline": body.baseline, "current": body.current, **findings[kind]})
+            canonical = {"metrics_archive": "metrics", "logs_archive": "logs"}.get(kind, kind)
+            return EvidenceResponse(source=kind, findings={"baseline": body.baseline, "current": body.current, **findings[canonical]})
     return app
 
 

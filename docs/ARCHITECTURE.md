@@ -25,6 +25,9 @@ flowchart TD
   V --> T[Restricted tool gateway]
   S --> T
   A <--> D[(PostgreSQL CAS checkpoints)]
+  A <--> LT[(Owner-scoped long-term memory)]
+  A --> RC[Approved compensation journal]
+  RC --> T
   A --> E[Evidence evaluator]
   T --> B[Validation / authorization / retries / circuit breaker]
   B --> M[Independent HTTP mock services]
@@ -57,3 +60,7 @@ worker spans and downstream service spans continue the initiating request trace.
 Worker metrics are exposed internally on port 9101. JWT mode replaces the demo
 identity with issuer-verified subjects and capped scopes. Approved writes retain
 the original owner, exact action and stable downstream idempotency key.
+
+Long-term memory and bounded approved recovery are described in
+[Memory and Recovery](MEMORY_AND_RECOVERY.md). Historical context remains separate
+from current evidence; unresolved reversals require manual attention.

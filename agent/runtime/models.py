@@ -16,6 +16,9 @@ class Limits(Schema):
 class ExecutionRequest(Schema):
     intent: str = Field(min_length=1, max_length=4000)
     mode: Literal["STATIC", "AGENT", "HYBRID", "SUPERVISOR"] = "AGENT"
+    rollback_on_failure: bool = True
+    use_memory: bool = True
+    remember: bool = True
     background: bool = False
     max_price: float = Field(default=1500, gt=0)
     limits: Limits = Field(default_factory=Limits)
@@ -28,6 +31,7 @@ class ToolCall(Schema):
 
 class Action(Schema):
     type: Literal["CALL_TOOL", "CALL_TOOLS_PARALLEL", "RESPOND", "ASK_CLARIFICATION", "REPLAN", "ABORT", "DELEGATE", "RETURN"]
+    compensate_on_failure: bool = False
     agent_role: Literal["search", "analysis", "operation"] | None = None
     calls: list[ToolCall] = Field(default_factory=list, max_length=8)
     message: str = Field(default="", max_length=4000)
@@ -50,7 +54,11 @@ class State(Schema):
     final_response: dict | None = None
     state_version: int = 0
     active_agent: str = "single"
+    memory_context: list[dict] = Field(default_factory=list, exclude=True)
     trace_headers: dict[str, str] = Field(default_factory=dict)
+    rollback_on_failure: bool = True
+    use_memory: bool = True
+    remember: bool = True
     background: bool = False
     execution_permissions: list[str] | None = None
     evaluation_feedback: dict = Field(default_factory=dict)
@@ -70,6 +78,7 @@ class State(Schema):
     def new(cls, request, user_id):
         return cls(user_id=user_id, user_intent=request.intent, limits=request.limits, max_price=request.max_price,
                    active_agent="supervisor" if request.mode == "SUPERVISOR" else "single", background=request.background,
+                   use_memory=request.use_memory, remember=request.remember, rollback_on_failure=request.rollback_on_failure,
                    deadline=datetime.now(timezone.utc) + timedelta(seconds=request.limits.deadline_seconds))
 
 

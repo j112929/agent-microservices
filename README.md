@@ -32,7 +32,7 @@ python3.12 -m venv .venv
 .venv/bin/python infrastructure/local.py
 ```
 
-The launcher prepares tables, starts eleven independent services on ports 8111–8121,
+The launcher prepares tables, starts fourteen independent services on ports 8111–8124,
 an independent queue worker, and the gateway on 3000. It inherits environment
 variables; it does not automatically load `.env`. Ctrl-C stops its child processes.
 For actual PostgreSQL and tracing with native application processes:
@@ -72,7 +72,8 @@ All planner turns and specialists share one durable execution budget and deadlin
 The offline planner recognizes supported intent keywords; structured `max_price`
 is authoritative. Search can fall back to the independent Index service. Incomplete
 results and malformed model replies feed bounded replanning. Missing evidence is
-never promoted to a verified answer. Simulation explanations distinguish observed
+never promoted to a verified answer. Equivalent archives/cache cover metrics, logs
+and pricing as well as search. Historical memory is context rather than current evidence. Simulation explanations distinguish observed
 regression/configuration changes from unconfirmed causal hypotheses.
 
 | Endpoint | Behavior |
@@ -146,6 +147,25 @@ policy, never the reviewer's privileges. Human wait time counts against the
 original deadline (maximum 120 seconds); expired requests need a new execution.
 Demo-token mode deliberately has no independent reviewer identity.
 
+## Long-term memory and recovery
+
+Agent executions recall owner-scoped notes, preferences and successful historical
+episodes. `POST/GET /memories`, `PATCH/DELETE /memories/{id}` support explicit capture,
+retrieval, versioned editing and forgetting. `use_memory:false` and `remember:false`
+independently disable recall/capture. TTL, permission filtering, deletion tombstones
+and bounded prompt context are implemented; retrieval currently uses lexical ranking.
+
+Write proposals expose the server-owned `compensate_on_failure` grant. When approved,
+a failed/cancelled workflow may reverse its original Job/Storage effects using a
+durable journal and stable keys. Compensation has a 10-second grace limit and three
+attempts per effect; unresolved outcomes are `MANUAL_REQUIRED`, never claimed as
+rolled back. Remote tombstones block late writes after reversal. Owners can inspect
+recovery through execution APIs and request bounded settlement with
+`POST /executions/{id}/compensate`. Completed workflows are preserved.
+
+See [memory and recovery](docs/MEMORY_AND_RECOVERY.md) for semantics, API examples,
+security boundaries, failure handling and continuous regression instructions.
+
 ## Verification
 
 ```bash
@@ -158,15 +178,19 @@ TEST_DATABASE_URL=postgresql+psycopg://agent:local-development@localhost:5432/ag
 # Start the demo app before running the original smoke/benchmark scripts:
 .venv/bin/python infrastructure/smoke.py
 .venv/bin/python tests/load/benchmark.py --requests 20 --concurrency 4
+.venv/bin/python tests/load/reliability.py --rounds 5
 # After configuring real provider environment variables:
 RUN_LIVE_LLM=1 .venv/bin/pytest tests/evaluation/test_live_llm.py -q
 ```
 
 The acceptance launcher creates ephemeral RSA identities in memory, starts the
 actual HTTP services and independent worker, verifies cross-domain delegation,
-two reviewed writes, tenant isolation and idempotency against PostgreSQL, then
+reviewed writes, memory isolation/forgetting, approved rollback, tenant isolation
+and idempotency against PostgreSQL, then
 stops its children. It does not contact a paid model unless configured to do so.
-Tests include actual SIGKILL recovery and replay after a remote write commit.
+Tests include actual SIGKILL recovery, replay after a remote write commit,
+compensation crash windows and deletion replay protection. A GitHub Actions workflow
+runs PostgreSQL checks and repeated fault scenarios on pushes, pull requests and daily.
 
 ## Architecture and limits
 
@@ -180,7 +204,7 @@ Groq live planner/Judge and supervised workflow acceptance are recorded in
 [acceptance-groq.json](docs/acceptance-groq.json). Other providers need separate acceptance.
 
 Remaining deployment work includes full Compose acceptance on an adequate host,
-shared rate limiting, automatic signing-key rotation,
+shared rate limiting, automatic signing-key rotation, semantic memory retrieval,
 immutable audit retention, arbitrary-domain evaluators, free-text PII filtering,
 network-level egress enforcement, monetary budgets and endurance testing. Redis
 is provisioned but currently unused. Schema bootstrap is additive; destructive

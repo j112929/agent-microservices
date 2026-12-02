@@ -1,0 +1,21 @@
+{
+  "status": "passed",
+  "database": "PostgreSQL",
+  "transport": "real HTTP",
+  "authentication": "RS256 JWT",
+  "roles": [
+    "supervisor",
+    "search",
+    "analysis",
+    "operation"
+  ],
+  "memory_isolation": "passed",
+  "approved_compensation": "passed",
+  "approved_operations": 2,
+  "clarifications": 0,
+  "tool_calls": 10,
+  "planning_steps": 12,
+  "tokens": 240,
+  "model": "mock",
+  "execution_id": "bd2306ff-9aec-485c-965a-ef4c65d3c92e"
+}

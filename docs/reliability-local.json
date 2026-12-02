@@ -1,0 +1,46 @@
+{
+  "revision": "33c3dd6b529c717791ca706a70e99d0a35b79788",
+  "working_tree_dirty": true,
+  "requested_rounds": 5,
+  "passed_rounds": 5,
+  "scenarios": [
+    "tests/integration/test_memory.py",
+    "tests/integration/test_compensation.py",
+    "tests/integration/test_crash_process.py",
+    "tests/integration/test_next_runtime.py",
+    "tests/evaluation/test_domain_recovery.py",
+    "tests/unit/test_reliability.py"
+  ],
+  "results": [
+    {
+      "round": 1,
+      "passed": true,
+      "seconds": 5.6864927589995204,
+      "result": "..........................                                               [100%]\n26 passed in 4.80s\n"
+    },
+    {
+      "round": 2,
+      "passed": true,
+      "seconds": 5.457638021000093,
+      "result": "..........................                                               [100%]\n26 passed in 4.64s\n"
+    },
+    {
+      "round": 3,
+      "passed": true,
+      "seconds": 5.57531285999994,
+      "result": "..........................                                               [100%]\n26 passed in 4.77s\n"
+    },
+    {
+      "round": 4,
+      "passed": true,
+      "seconds": 5.462459116999526,
+      "result": "..........................                                               [100%]\n26 passed in 4.64s\n"
+    },
+    {
+      "round": 5,
+      "passed": true,
+      "seconds": 5.517662209000264,
+      "result": "..........................                                               [100%]\n26 passed in 4.67s\n"
+    }
+  ]
+}

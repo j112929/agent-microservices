@@ -51,11 +51,13 @@ class Approvals:
             raise Conflict('approval already decided or expired')
         return {**row, "status": "APPROVED" if approve else "REJECTED", "approver": approver}
 
-    def valid(self, approval_id, state, action):
+    def valid(self, approval_id, state, action, recovery=False):
         try:
             row = self.get(approval_id)
         except KeyError:
             return False
         return (row['status'] == 'APPROVED' and row['execution_id'] == state.execution_id
-                and row['owner'] == state.user_id and row['fingerprint'] == digest(action)
-                and row['expires'] > time.time())
+                and row['owner'] == state.user_id and (row['fingerprint'] == digest(action) or
+                    (not action.compensate_on_failure and row['fingerprint'] == hashlib.sha256(json.dumps(
+                        {key: value for key, value in action.model_dump().items() if key != 'compensate_on_failure'}, sort_keys=True).encode()).hexdigest()))
+                and (row['expires'] > time.time() or (recovery and action.compensate_on_failure)))

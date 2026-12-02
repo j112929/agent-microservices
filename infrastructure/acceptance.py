@@ -89,9 +89,38 @@ def run():
                 assert client.get(f'/executions/{execution_id}', headers=bearer('other', DEFAULT_PERMISSIONS)).status_code == 404
                 again = client.post('/executions', json=body, headers={**requester, 'Idempotency-Key': user})
                 assert again.json()['execution_id'] == execution_id
+                memories = client.get('/memories', headers=requester).json()
+                assert any(memory['source'] == execution_id for memory in memories)
+                assert client.get('/memories', headers=bearer('other', DEFAULT_PERMISSIONS)).json() == []
+                note = client.post('/memories', headers=requester, json={'kind': 'preference', 'text': 'Prefer lightweight laptops'})
+                note.raise_for_status()
+                assert client.delete('/memories/' + note.json()['id'], headers=requester).status_code == 204
+                # A separate workflow exhausts its forward-step budget after a reviewed job
+                # is committed. Recovery must cancel it via the real HTTP service.
+                rollback = client.post('/executions', headers=requester,
+                    json={'intent': 'submit job', 'mode': 'SUPERVISOR', 'limits': {'max_steps': 2, 'deadline_seconds': 120}})
+                rollback.raise_for_status()
+                rollback_id = rollback.json()['execution_id']
+                rollback_approval = None
+                for _ in range(120):
+                    item = client.get('/executions/' + rollback_id, headers=requester)
+                    item.raise_for_status()
+                    recovery = item.json()
+                    if recovery['status'] == 'WAITING_FOR_APPROVAL' and rollback_approval is None:
+                        rollback_approval = recovery['approval_id']
+                        proposal = client.get('/approvals/' + rollback_approval, headers=reviewer).json()
+                        assert json.loads(proposal['action'])['compensate_on_failure']
+                        decision = client.post('/approvals/' + rollback_approval + '/decision', headers=reviewer, json={'approve': True})
+                        decision.raise_for_status()
+                    if recovery['status'] == 'FAILED' and recovery.get('final_response', {}).get('recovery'):
+                        break
+                    time.sleep(.75)
+                assert recovery['status'] == 'FAILED', recovery
+                assert recovery['final_response']['recovery'][0]['status'] == 'COMPENSATED', recovery
                 passed = True
                 print(json.dumps({'status': 'passed', 'database': 'PostgreSQL', 'transport': 'real HTTP',
                     'authentication': 'RS256 JWT', 'roles': ['supervisor', 'search', 'analysis', 'operation'],
+                    'memory_isolation': 'passed', 'approved_compensation': 'passed',
                     'approved_operations': len(approved), 'clarifications': clarifications, 'tool_calls': state['tool_calls'],
                     'planning_steps': state['current_step'], 'tokens': state['token_usage'],
                     'model': env.get('LLM_MODEL', 'mock'), 'execution_id': execution_id}, indent=2))

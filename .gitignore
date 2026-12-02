@@ -5,3 +5,4 @@ __pycache__/
 *.db
 .env
 benchmark-results.json
+reliability-results.json

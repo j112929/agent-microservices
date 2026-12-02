@@ -1,4 +1,5 @@
 from enum import StrEnum
+from agent.evaluator.contracts import normalize, consistency, compare_sources
 
 
 class Outcome(StrEnum):
@@ -12,11 +13,13 @@ class Outcome(StrEnum):
 def evaluate(state):
     """Aggregate evidence across domains without promoting model prose to facts."""
     results = state.tool_results
-    evidence = {name: r['data'] for name, r in results.items() if r['ok']}
-    if 'search' not in evidence and 'index' in evidence:
-        evidence['search'] = evidence['index']
+    evidence = normalize(results)
     errors = {name: r['error'] for name, r in results.items() if not r['ok']}
     response = {'evidence': evidence, 'uncertainties': [f'{n}: {e}' for n, e in errors.items()]}
+    invalid = compare_sources(results) or consistency(evidence)
+    if invalid:
+        response['uncertainties'].append(invalid[1])
+        return Outcome(invalid[0]), response
     intent = state.user_intent.lower()
     missing = set()
     recognized = False
@@ -30,8 +33,11 @@ def evaluate(state):
                 response['uncertainties'].append('Data quality check failed; regression attribution is unreliable.')
                 return Outcome.CONFLICTING_EVIDENCE, response
             response['confirmed'] = {'change_percent': m['change_percent'], 'configuration_changes': evidence['config']['findings']['changed']}
-            response['hypotheses'] = [{'statement': 'Solver tolerance change may explain the regression; a controlled rerun is required.',
-                                      'sources': ['metrics', 'config', 'logs'], 'confirmed': False}]
+            changed = evidence['config']['findings']['changed']
+            response['hypotheses'] = [{'statement': f'Configuration change in {name} may contribute to the regression; a controlled rerun is required.',
+                                      'sources': ['metrics', 'config', 'logs'], 'confirmed': False} for name in changed]
+            if not changed:
+                response['uncertainties'].append('No configuration change explains the regression; further investigation is required.')
     if any(t in intent for t in ('laptop', 'product', '笔记本', '商品')):
         recognized = True
         required = {'profile', 'search'}

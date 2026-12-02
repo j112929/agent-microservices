@@ -1,3 +1,31 @@
+# Memory and recovery validation
+
+2026-12-02. PostgreSQL-enabled tests: 61 passed, 1 opt-in external model test
+skipped for this increment. Earlier Groq acceptance below remains historical and
+was not rerun as part of these deterministic fault tests.
+
+- Cross-execution memory survives restart and is filtered by owner, permissions,
+  expiry and prompt size. Revision conflicts and deletion replay are covered.
+- Historical memory cannot satisfy missing current evidence. Failed workflows do
+  not become successful episodes. Forgetting resists replay of completed checkpoints.
+- Alternate Metrics/Logs sources succeed after primary failures; upstream permission
+  denial does not trigger fallback. Numerical, run-pair, price, source and operation
+  inconsistencies are rejected. Unchanged configuration produces no fabricated cause.
+- Approved later-step failure/cancellation reverses mock effects. Recovery after an
+  undo commit reuses its stable key; stale acknowledgments cannot resurrect pending
+  recovery. Unavailable rollback stops at explicit MANUAL_REQUIRED with bounded attempts.
+- Late forward writes are rejected after an undo tombstone.
+- Real HTTP + PostgreSQL + JWT + independent worker acceptance passed with memory
+  isolation/forgetting and approved compensation after a forward budget failure:
+  `acceptance-memory-recovery.json`.
+- Five fresh-process fault regression rounds passed: `reliability-local.json`.
+  The recorded revision is the base commit with a dirty worktree, explicitly noted
+  by the report; this is not a production availability or long-duration load claim.
+- GitHub Actions now defines push/PR/daily/manual regression; hosted results depend
+  on an actual runner execution and are not inferred from local success.
+
+---
+
 # Follow-up validation: durable supervised execution
 
 Date: 2026-12-02.

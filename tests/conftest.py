@@ -12,7 +12,7 @@ from tools.registry.core import Principal
 @pytest.fixture
 async def stack(tmp_path, monkeypatch):
     monkeypatch.setenv("SERVICE_DATABASE_URL", f"sqlite:///{tmp_path}/effects.db")
-    apps = {name: create_app(name) for name in ("search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality", "index", "job", "storage")}
+    apps = {name: create_app(name) for name in ("search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality", "index", "job", "storage", "metrics_archive", "logs_archive", "pricing_cache")}
     class RoutingTransport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
             return await httpx.ASGITransport(app=apps[request.url.host]).handle_async_request(request)

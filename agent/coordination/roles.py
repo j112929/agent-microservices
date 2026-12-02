@@ -1,8 +1,8 @@
 from tools.registry.core import Principal
 
 ROLE_TOOLS = {
-    'search': frozenset({'search', 'index', 'profile', 'pricing', 'inventory'}),
-    'analysis': frozenset({'metrics', 'config', 'logs', 'quality'}),
+    'search': frozenset({'search', 'index', 'profile', 'pricing', 'inventory', 'pricing_cache'}),
+    'analysis': frozenset({'metrics', 'config', 'logs', 'quality', 'metrics_archive', 'logs_archive'}),
     'operation': frozenset({'job', 'storage'}),
     'supervisor': frozenset(),
 }
@@ -54,7 +54,6 @@ def required_by_role(state):
         needs['operation'].add('job')
     if any(t in intent for t in ('store', 'storage', '保存')):
         needs['operation'].add('storage')
-    successful = {name for name, value in state.tool_results.items() if value['ok']}
-    if 'index' in successful:
-        successful.add('search')
+    from agent.evaluator.contracts import normalize
+    successful = set(normalize(state.tool_results))
     return {role: needed - successful for role, needed in needs.items()}

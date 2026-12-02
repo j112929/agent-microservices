@@ -1,5 +1,25 @@
 # Implementation progress
 
+## Latest increment: long-term memory and reliability
+
+- Implemented owner/permission-scoped notes, preferences and historical episodes;
+  atomic successful-task capture, TTL/purge, revision CAS, deletion tombstones and
+  bounded lexical retrieval. Recalled content is untrusted and excluded from stored
+  prompt snapshots; it cannot substitute for current evidence or grant permissions.
+- Added equivalent Metrics/Logs/Pricing read sources, metadata contract validation,
+  policy-selected budgeted fallbacks and numeric/run/source/operation domain checks.
+- Added approved compensation journals, bounded recovery, remote write tombstones,
+  crash replay and stale acknowledgment fencing. Irreversible/unavailable operations
+  require explicit manual attention rather than a false rollback claim.
+- Added repeatable fault-run reports and scheduled GitHub Actions. Five local rounds
+  passed; hosted CI success is reported only after a runner actually executes it.
+- Real HTTP/PostgreSQL/JWT acceptance verifies memory isolation/forgetting and an
+  approved job rollback after budget exhaustion. See `docs/acceptance-memory-recovery.json`.
+- See `docs/MEMORY_AND_RECOVERY.md` and ADR 0005 for exact scope and resource limits.
+
+The following section records the preceding Supervisor/Groq delivery.
+
+
 Updated 2026-12-02. The requested three follow-up increments are implemented in
 source and validated with deterministic model fixtures, real Groq inference and
 independent HTTP/PostgreSQL processes.

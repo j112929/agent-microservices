@@ -6,10 +6,10 @@ import time
 from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
 from collections import defaultdict, deque
-from pydantic import Field
+from pydantic import Field, field_validator
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.responses import Response
 
@@ -26,6 +26,29 @@ from services.models import Schema
 from tools.adapters.http import HTTPAdapter
 from tools.gateway import ToolGateway
 from tools.registry.core import Principal
+
+
+class MemoryText(Schema):
+    text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator('text')
+    @classmethod
+    def nonempty(cls, value):
+        if not value.strip():
+            raise ValueError('memory text cannot be blank')
+        return value.strip()
+
+
+class MemoryWrite(MemoryText):
+    kind: str = Field(pattern='^(note|preference)$')
+    text: str = Field(min_length=1, max_length=2000)
+    ttl_seconds: int = Field(default=2592000, ge=1, le=31536000)
+
+
+class MemoryRevision(MemoryText):
+    version: int = Field(ge=1)
+    text: str = Field(min_length=1, max_length=2000)
+    ttl_seconds: int = Field(default=2592000, ge=1, le=31536000)
 
 
 class Invocation(Schema):
@@ -93,6 +116,27 @@ def create_app(tool_gateway=None, store=None, provider=None):
             raise HTTPException(403, "profile ownership mismatch")
         return await app.state.tools.invoke(name, body.parameters, principal, idempotency_key)
 
+    @app.post('/memories', status_code=201)
+    async def create_memory(body: MemoryWrite, principal=Depends(authenticate)):
+        return app.state.store.memory.create(principal, body.kind, body.text, body.ttl_seconds)
+
+    @app.get('/memories')
+    async def recall_memory(query: str = Query(default='', max_length=1000), limit: int = Query(default=5, ge=1, le=20), principal=Depends(authenticate)):
+        return app.state.store.memory.recall(principal, query, limit, max_bytes=32000)
+
+    @app.patch('/memories/{memory_id}')
+    async def revise_memory(memory_id: str, body: MemoryRevision, principal=Depends(authenticate)):
+        try:
+            return app.state.store.memory.revise(principal, memory_id, body.version, body.text, body.ttl_seconds)
+        except KeyError:
+            raise HTTPException(404, 'memory not found or not editable') from None
+
+    @app.delete('/memories/{memory_id}', status_code=204)
+    async def forget_memory(memory_id: str, principal=Depends(authenticate)):
+        if not app.state.store.memory.forget(principal, memory_id):
+            raise HTTPException(404, 'memory not found')
+        return Response(status_code=204)
+
     @app.post("/execute")
     async def execute(body: ExecutionRequest, principal=Depends(authenticate), idempotency_key: str = Header(default="", max_length=200)):
         request_started = datetime.now(timezone.utc)
@@ -131,7 +175,9 @@ def create_app(tool_gateway=None, store=None, provider=None):
 
     @app.get("/executions/{execution_id}")
     async def get_execution(execution_id: str, principal=Depends(authenticate)):
-        return owned(execution_id, principal)
+        state = owned(execution_id, principal)
+        app.state.runtime.attach_recovery(state)
+        return state
 
     @app.post("/executions/{execution_id}/resume")
     async def resume(execution_id: str, principal=Depends(authenticate)):
@@ -215,10 +261,24 @@ def create_app(tool_gateway=None, store=None, provider=None):
                 state = await app.state.runtime.run(state, requester)
         return state
 
+    @app.post('/executions/{execution_id}/compensate')
+    async def recover_effects(execution_id: str, principal=Depends(authenticate)):
+        state = owned(execution_id, principal)
+        if state.status not in {'FAILED', 'CANCELLED'}:
+            raise HTTPException(409, 'only failed/cancelled workflows may settle approved compensations')
+        return await app.state.runtime.run(state, principal)
+
     @app.post("/executions/{execution_id}/cancel")
     async def cancel(execution_id: str, principal=Depends(authenticate)):
         owned(execution_id, principal)
-        return app.state.store.cancel(execution_id, principal.user_id)
+        state = app.state.store.cancel(execution_id, principal.user_id)
+        if state.background:
+            app.state.store.queue.requeue(state, allow_running=False)
+            return state
+        try:
+            return await app.state.runtime.run(state, principal)
+        except Conflict:
+            return state
 
     return app
 

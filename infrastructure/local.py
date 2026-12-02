@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = ("search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality", "index", "job", "storage")
+NAMES = ("search", "profile", "inventory", "pricing", "metrics", "config", "logs", "quality", "index", "job", "storage", "metrics_archive", "logs_archive", "pricing_cache")
 
 
 def main():

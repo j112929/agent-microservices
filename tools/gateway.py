@@ -30,19 +30,23 @@ class ToolGateway:
         self.failures = {}
         self.breaker_threshold, self.cooldown = breaker_threshold, cooldown
 
-    async def invoke(self, name: str, parameters: dict, principal: Principal, key="", approval_check=None) -> ToolResult:
+    async def invoke(self, name: str, parameters: dict, principal: Principal, key="", approval_check=None, _compensation=False) -> ToolResult:
         def result(**kw):
             value = ToolResult(tool=name, **kw)
             safe_name = name if name in self.registry._tools else "unknown"
             TOOLS.labels(safe_name, "ok" if value.ok else value.error).inc()
             logging.getLogger("framework.audit").info(json.dumps({"event": "tool_execution", "tool": safe_name,
-                "principal": principal.user_id, "outcome": "ok" if value.ok else value.error,
+                "principal": principal.user_id, "phase": "compensation" if _compensation else "forward", "outcome": "ok" if value.ok else value.error,
                 "attempts": value.attempts}))
             return value
         try:
             tool = self.registry.get(name)
         except KeyError:
             return result(ok=False, error="UNKNOWN_TOOL")
+        if _compensation:
+            if not tool.compensation_endpoint or not key or not approval_check or not approval_check():
+                return result(ok=False, error='COMPENSATION_NOT_AUTHORIZED')
+            tool = tool.model_copy(update={'service_endpoint': tool.compensation_endpoint})
         if not tool.required_permissions <= principal.permissions:
             return result(ok=False, error="FORBIDDEN")
         if name in {"profile", "job", "storage"} and parameters.get("user_id") != principal.user_id:
@@ -59,7 +63,7 @@ class ToolGateway:
         except ValidationError:
             return result(ok=False, error="INVALID_INPUT")
         count, opened = self.failures.get(name, (0, 0))
-        if count >= self.breaker_threshold and time.monotonic() - opened < self.cooldown:
+        if not _compensation and count >= self.breaker_threshold and time.monotonic() - opened < self.cooldown:
             return result(ok=False, error="CIRCUIT_OPEN", retryable=True)
         attempts = tool.retry_policy.max_attempts if tool.side_effect_level == "read" or tool.idempotency_support else 1
         async with self.bulkhead:
@@ -76,6 +80,10 @@ class ToolGateway:
                     except ValidationError:
                         return result(ok=False, error="INVALID_OUTPUT", attempts=attempt)
                     except (httpx.HTTPError, TimeoutError, ValueError) as exc:
+                        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403}:
+                            return result(ok=False, error='FORBIDDEN', attempts=attempt)
+                        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {400, 422}:
+                            return result(ok=False, error='INVALID_INPUT', attempts=attempt)
                         retryable = not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code >= 500 or exc.response.status_code == 429
                         count += 1
                         self.failures[name] = (count, time.monotonic())

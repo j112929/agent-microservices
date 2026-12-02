@@ -61,3 +61,7 @@ def instrument(app, service):
             log.info(json.dumps({"event": "request", "service": service, "request_id": rid,
                                  "path": request.url.path, "status": status, "seconds": elapsed}))
             request_id.reset(token)
+
+MEMORY_RECALLS = Counter("framework_memory_recalls_total", "Memory retrievals", ["outcome"])
+FALLBACKS = Counter("framework_fallbacks_total", "Policy-selected equivalent tool fallbacks", ["tool"])
+COMPENSATIONS = Counter("framework_compensations_total", "Durable compensation results", ["status"])

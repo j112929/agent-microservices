@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import signal
+import time
 from contextlib import suppress
 
 import httpx
@@ -45,7 +46,7 @@ class Worker:
                 context = TraceContextTextMapPropagator().extract(state.trace_headers)
                 with tracer.start_as_current_span('worker.execution', context=context):
                     result = await self.runtime.run(state, principal)
-                retry = result.status not in TERMINAL
+                retry = result.status not in TERMINAL or self.store.saga.retryable(result)
             finally:
                 request_id.reset(rid_token)
         except Conflict:
@@ -64,7 +65,11 @@ class Worker:
         return True
 
     async def serve(self, stop=None):
+        next_purge = 0
         while stop is None or not stop.is_set():
+            if time.monotonic() >= next_purge:
+                self.store.memory.purge()
+                next_purge = time.monotonic() + 60
             if not await self.run_once():
                 await asyncio.sleep(.25)
 

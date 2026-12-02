@@ -72,15 +72,15 @@ async def test_specialist_cannot_escalate(stack, tmp_path):
 
 async def test_durable_queue_reclaims_crashed_worker_and_fences_stale_writes(stack, tmp_path):
     gateway, principal = stack
-    store = StateStore(f'sqlite:///{tmp_path}/crash.db', lease_seconds=.06)
+    store = StateStore(f'sqlite:///{tmp_path}/crash.db', lease_seconds=.2)
     state = create(store, principal, background=True)
     first = store.queue.claim()
     lease = store.acquire(state)
     state.status = 'PLANNING'
     store.save(state, lease)
     # Simulate SIGKILL: neither lease is released and both expire durably.
-    await asyncio.sleep(.08)
-    restarted = StateStore(str(store.engine.url), lease_seconds=.06)
+    await asyncio.sleep(.25)
+    restarted = StateStore(str(store.engine.url), lease_seconds=.2)
     worker = Worker(Runtime(gateway, MockProvider(), restarted), principal.permissions)
     assert await worker.run_once()
     assert restarted.get(state.execution_id, principal.user_id).status == 'COMPLETED'
@@ -128,7 +128,7 @@ async def test_approved_write_replay_after_remote_commit_has_one_effect(stack, t
     import json
     from agent.memory.approvals import Approvals
     gateway, principal = stack
-    store = StateStore(f'sqlite:///{tmp_path}/writecrash.db', lease_seconds=.06)
+    store = StateStore(f'sqlite:///{tmp_path}/writecrash.db', lease_seconds=.2)
     state = create(store, principal, 'submit job', 'SUPERVISOR', background=True)
     lease = store.acquire(state)
     state.active_agent = 'operation'
@@ -143,7 +143,7 @@ async def test_approved_write_replay_after_remote_commit_has_one_effect(stack, t
     committed = await gateway.invoke('job', call.parameters, principal, f'{state.execution_id}:{fingerprint}', approval_check=lambda: approvals.valid(state.approval_id, state, state.pending_action))
     assert committed.ok
     # Remote transaction committed; worker dies before saving ToolResult or releasing its lease.
-    await asyncio.sleep(.08)
+    await asyncio.sleep(.25)
     assert await Worker(Runtime(gateway, MockProvider(), store), principal.permissions).run_once()
     recovered = store.get(state.execution_id, principal.user_id)
     assert recovered.status == 'COMPLETED', recovered.final_response

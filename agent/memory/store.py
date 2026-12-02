@@ -27,6 +27,10 @@ class StateStore:
         meta.create_all(self.engine)
         from agent.runtime.queue import Queue
         self.queue = Queue(self.engine, lease_seconds)
+        from agent.memory.long_term import LongTermMemory
+        self.memory = LongTermMemory(self.engine)
+        from agent.runtime.saga import Saga
+        self.saga = Saga(self.engine)
 
     def create(self, state, key, request):
         scoped_key = hashlib.sha256(json.dumps([state.user_id, key or str(uuid4())]).encode()).hexdigest()
@@ -80,9 +84,13 @@ class StateStore:
             .values(body=snapshot.model_dump_json(), version=old + 1))
         if connection is not None:
             changed = connection.execute(statement).rowcount
+            if changed == 1:
+                self.memory.record_success(snapshot, connection)
         else:
             with self.engine.begin() as c:
                 changed = c.execute(statement).rowcount
+                if changed == 1:
+                    self.memory.record_success(snapshot, c)
         if changed != 1:
             raise Conflict("checkpoint changed or lease expired")
         state.state_version = old + 1

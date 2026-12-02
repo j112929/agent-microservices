@@ -106,6 +106,15 @@ services:
       config: {condition: service_healthy}
       logs: {condition: service_healthy}
       quality: {condition: service_healthy}
+  metrics_archive:
+    <<: *service
+    environment: {SERVICE_NAME: metrics_archive, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  logs_archive:
+    <<: *service
+    environment: {SERVICE_NAME: logs_archive, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
+  pricing_cache:
+    <<: *service
+    environment: {SERVICE_NAME: pricing_cache, SERVICE_TOKEN: "${SERVICE_TOKEN:-}", OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318"}
   postgres:
     image: postgres:16-alpine
     environment: {POSTGRES_USER: agent, POSTGRES_PASSWORD: local-development, POSTGRES_DB: agent}
